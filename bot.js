@@ -71,12 +71,12 @@ function createBot({ client, cfg, db, license }) {
     }
   }
 
-  async function sendLog(embed) {
-    if (!cfg.logChannelId) return;
+  async function sendLog(embed, channelId = cfg.logChannelId) {
+    if (!channelId) return;
 
     try {
-      const channel = await fetchChannel(cfg.logChannelId);
-      await channel?.send({ embeds: [embed] });
+      const channel = await client.channels.fetch(channelId);
+      await channel.send({ embeds: [embed], allowedMentions:{parse:[]} });
     } catch (err) {
       console.warn('Erro no canal de logs:', err.message);
     }
@@ -456,47 +456,7 @@ function createBot({ client, cfg, db, license }) {
       }
     }
 
-    await sendLog(
-      new EmbedBuilder()
-        .setColor(COLOR.ok)
-        .setTitle(`Venda #${order.id} entregue`)
-        .addFields(
-          {
-            name: 'Cliente',
-            value: `<@${order.user_id}> (${order.user_tag})`,
-            inline: true,
-          },
-          {
-            name: 'Produto',
-            value: fmtPlan(order),
-            inline: true,
-          },
-          {
-            name: 'Valor',
-            value: formatBRL(order.price_cents),
-            inline: true,
-          },
-          {
-            name: 'ID da licença',
-            value: String(licenseId),
-            inline: true,
-          },
-          {
-            name: 'Aprovado por',
-            value:
-              approvedBy === 'gateway'
-                ? 'Gateway'
-                : `<@${approvedBy}>`,
-            inline: true,
-          },
-          {
-            name: 'Entrega',
-            value: dmOk ? 'DM' : 'canal (DM fechada)',
-            inline: true,
-          }
-        )
-        .setTimestamp()
-    );
+
   }
 
   async function onApprove(interaction, orderId) {
@@ -538,6 +498,14 @@ function createBot({ client, cfg, db, license }) {
       );
     }
 
+    await sendLog(new EmbedBuilder().setColor(COLOR.ok).setTitle('Venda confirmada!')
+      .setDescription('🎉 Mais uma compra aprovada na FPS OG!')
+      .addFields({name:'Pedido',value:'#'+orderId,inline:true},
+        {name:'Cliente',value:'<@'+result.order.user_id+'>',inline:true},
+        {name:'Plano',value:fmtPlan(result.order),inline:true},
+        {name:'Valor',value:formatBRL(result.order.price_cents),inline:true},
+        {name:'Aprovado por',value:'<@'+interaction.user.id+'>',inline:true})
+      .setTimestamp(), '1577164393949696140');
     await deliverToBuyer({
       order: result.order,
       key: result.key,
@@ -689,52 +657,27 @@ function createBot({ client, cfg, db, license }) {
     }
   }
 
-  async function cmdRevogar(interaction) {
-    if (!staffGuard(interaction)) return;
-
-    await interaction.deferReply({ flags: EPHEMERAL });
-
-    const id = interaction.options.getInteger('id', true);
-
-    try {
-      const done = await license.revokeLicense(id);
-
-      await interaction.editReply(
-        done
-          ? `Licença \`${id}\` revogada.`
-          : `Licença \`${id}\` não encontrada.`
-      );
-
-      if (done) {
-        await sendLog(
-          new EmbedBuilder()
-            .setColor(COLOR.warn)
-            .setTitle('Licença revogada')
-            .setDescription(
-              `Licença \`${id}\` • por <@${interaction.user.id}>`
-            )
-        );
-      }
-    } catch (err) {
-      console.error('/revogar falhou:', err);
-
-      await interaction.editReply(
-        'Não consegui revogar. Veja o console do bot.'
-      );
-    }
-  }
-
-  // ───────────── INTERAÇÕES ─────────────
+  const admin = require('./admin').createAdmin({db, license, fmtPlan, sendLog});
 
   async function handleInteraction(interaction) {
     if (interaction.guildId !== cfg.guildId) return;
 
+    if (interaction.isButton() && interaction.customId.startsWith('sales:')) {
+      if (!staffGuard(interaction)) return;
+      const [,page,customer,since] = interaction.customId.split(':');
+      return admin.history(interaction, Number(page), customer==='-' ? '' : customer, Number(since));
+    }
     if (interaction.isChatInputCommand()) {
       const handlers = {
         painel: cmdPainel,
         pedidos: cmdPedidos,
         gerar: cmdGerar,
-        revogar: cmdRevogar,
+        revogar: i => staffGuard(i) && admin.revoke(i),
+        logs: i => {
+          if (!staffGuard(i)) return;
+          const days = i.options.getInteger('dias');
+          return admin.history(i, 0, i.options.getUser('cliente')?.id || '', days ? nowSec()-days*86400 : 0);
+        },
       };
 
       return handlers[interaction.commandName]?.(interaction);

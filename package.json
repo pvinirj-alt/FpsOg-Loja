@@ -3,12 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "description": "Bot de vendas para Discord com entrega automática de keys",
-  "main": "src/index.js",
+  "main": "index.js",
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "start": "node --disable-warning=ExperimentalWarning index.js",
     "test": "node --disable-warning=ExperimentalWarning --test"
   },
   "dependencies": {

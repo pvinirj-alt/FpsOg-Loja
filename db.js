@@ -34,6 +34,7 @@ function openDb(file) {
       finished_at     INTEGER,
       delete_at       INTEGER
     );
+    CREATE TABLE IF NOT EXISTS revocations(license_id INTEGER PRIMARY KEY, actor TEXT NOT NULL, reason TEXT NOT NULL, revoked_at INTEGER);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open_order_per_user
       ON orders(user_id) WHERE status IN ('pending','delivering');
     CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
@@ -68,6 +69,11 @@ function openDb(file) {
 
   return {
     raw: db,
+    sales: db.prepare("SELECT o.*, r.revoked_at FROM orders o LEFT JOIN revocations r ON r.license_id=o.license_id WHERE o.status='delivered' AND o.user_id=COALESCE(NULLIF(?, ''),o.user_id) AND COALESCE(o.paid_at,o.created_at)>=? ORDER BY o.id DESC LIMIT ? OFFSET ?"),
+    byLicense: db.prepare('SELECT * FROM orders WHERE license_id=?'),
+    claimRevoke: db.prepare('INSERT OR IGNORE INTO revocations(license_id,actor,reason) VALUES(?,?,?)'),
+    dropClaim: db.prepare('DELETE FROM revocations WHERE license_id=? AND revoked_at IS NULL'),
+    finishRevoke: db.prepare('UPDATE revocations SET revoked_at=? WHERE license_id=?'),
     close: () => db.close(),
 
     createOrder({ userId, userTag, plan, priceCents, now }) {
