@@ -100,6 +100,18 @@ function createBot({ client, cfg, db, license }) {
       .setColor(COLOR.main)
       .setTitle("FpsOg' Community")
       .setDescription([
+        "**AIM & SILENT**",
+        "> Aimbot e Silent Aim configuráveis.",
+        "",
+        "**VISUAIS**",
+        "> ESP com esqueleto, box, vida, nome, ID e distância.",
+        "> Players, NPCs, cavalos e animais.",
+        "> Cores, contorno e prévia personalizáveis.",
+        "",
+        "**PLAYER & WEAPONS**",
+        "> Stamina infinita para jogador e cavalo.",
+        "> God Mode com key configurável.",
+        "> Infinite Ammo",
         "> No recharge",
         "",
         "**PAINEL**",
