@@ -21,7 +21,11 @@ function createAdmin({ db, license, fmtPlan, sendLog }) {
     const orderId = i.options.getInteger('pedido');
     const direct = i.options.getInteger('id');
     if (Boolean(orderId) === Boolean(direct)) return i.reply({content:'Informe o pedido ou o ID da licença.', ephemeral:true});
-    const order = orderId ? db.getOrder(orderId) : db.byLicense.get(direct);
+    const order = orderId ? db.getOrder(orderId) : db.byLicense.get(direct) || db.raw.prepare('SELECT o.* FROM orders o JOIN order_keys k ON k.order_id=o.id WHERE k.license_id=?').get(direct);
+    if (orderId) {
+      const keys = db.raw.prepare('SELECT license_id FROM order_keys WHERE order_id=? AND license_id IS NOT NULL').all(orderId);
+      if (keys.length > 1) return i.reply({content:`Este pedido tem várias licenças: ${keys.map(k=>k.license_id).join(', ')}. Use /revogar id: para escolher uma licença.`,ephemeral:true});
+    }
     const id = direct || order?.license_id;
     if (!id) return i.reply({content:'Pedido sem licença vinculada ou inexistente.', ephemeral:true});
     const reason = i.options.getString('motivo') || 'Sem motivo informado';

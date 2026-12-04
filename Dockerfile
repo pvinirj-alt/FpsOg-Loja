@@ -5,9 +5,9 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 
-RUN npm install --omit=dev --no-audit --no-fund
+RUN npm ci --omit=dev --no-audit --no-fund
 
 # Copia os arquivos JavaScript
 COPY *.js ./

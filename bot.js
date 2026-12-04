@@ -121,6 +121,7 @@ function createBot({ client, cfg, db, license }) {
         "",
         "**COMO COMPRAR**",
         "• Escolha seu plano no menu abaixo.",
+        "• Revise a quantidade e aplique seu **cupom de desconto**.",
         "• Pague via **Pix** no canal privado.",
         "• Após a aprovação, receba sua **key no privado**.",
         "",
@@ -152,6 +153,8 @@ function createBot({ client, cfg, db, license }) {
   // ───────────── CANAL DO PEDIDO ─────────────
 
   function orderPayload(order, plan) {
+    const cart = shop.store.get(order.id);
+    if (cart) return shop.payload(cart);
     const expiresAt =
       order.created_at + cfg.orderTtlMinutes * 60;
 
@@ -244,7 +247,7 @@ function createBot({ client, cfg, db, license }) {
         },
         {
           name: 'Seu produto',
-          value: `\`\`\`\n${key}\n\`\`\``,
+          value: key.length > 900 ? 'Suas keys estão no arquivo keys.txt anexado.' : `\`\`\`\n${key}\n\`\`\``,
           inline: false,
         },
         {
@@ -268,7 +271,7 @@ function createBot({ client, cfg, db, license }) {
   function keyMessagePayload(order, key) {
     return {
       embeds: [keyEmbed(order, key)],
-      files: [bannerAttachment()],
+      files: [bannerAttachment(), ...(key.length>900 ? [new AttachmentBuilder(Buffer.from(key),{name:'keys.txt'})] : [])],
     };
   }
 
@@ -309,6 +312,7 @@ function createBot({ client, cfg, db, license }) {
       priceCents: plan.priceCents,
       now: nowSec(),
     });
+    shop.store.create(orderId);
 
     let channel;
 
@@ -370,7 +374,7 @@ function createBot({ client, cfg, db, license }) {
       db.setChannel(orderId, channel.id, message.id);
 
       await interaction.editReply(
-        `Pedido criado! Vá até ${channel} para pagar.`
+        `Carrinho criado! Vá até ${channel} para revisar seu pedido e pagar.`
       );
 
     } catch (err) {
@@ -401,6 +405,7 @@ function createBot({ client, cfg, db, license }) {
     await removeOrderButtons(order, channel);
 
     let dmOk = false;
+    let channelOk = false;
 
     try {
       const user = await client.users.fetch(order.user_id);
@@ -425,12 +430,13 @@ function createBot({ client, cfg, db, license }) {
               .setColor(COLOR.ok)
               .setTitle('Pagamento aprovado!')
               .setDescription(
-                `Sua key foi enviada no seu **privado**. Este canal fecha em ${closeMin} min.`
+                `Sua compra foi enviada no seu **privado**. Este canal fecha em ${closeMin} min.`
               ),
           ],
         });
       } else {
-        await channel?.send({
+        if (!channel) throw new Error('Canal de entrega indisponível');
+        await channel.send({
           content: `<@${order.user_id}>`,
           embeds: [
             keyEmbed(order, key),
@@ -441,8 +447,9 @@ function createBot({ client, cfg, db, license }) {
                 `Não consegui te enviar por DM, então a key está acima — **copie agora**. Este canal fecha em ${closeMin} min.`
               ),
           ],
-          files: [bannerAttachment()],
+          files: [bannerAttachment(), ...(key.length>900 ? [new AttachmentBuilder(Buffer.from(key),{name:'keys.txt'})] : [])],
         });
+        channelOk = true;
       }
     } catch (err) {
       console.error(
@@ -450,6 +457,8 @@ function createBot({ client, cfg, db, license }) {
         err
       );
     }
+
+    if (!dmOk && !channelOk) throw new Error('Não foi possível entregar no privado nem no canal. As keys serão reenviadas.');
 
     if (cfg.customerRoleId) {
       try {
@@ -467,6 +476,7 @@ function createBot({ client, cfg, db, license }) {
   }
 
   async function onApprove(interaction, orderId) {
+    if (shop.store.get(orderId)) return interaction.reply({content:'Use os controles do novo carrinho. Pagamentos ZPay são confirmados pela API.', flags:EPHEMERAL});
     if (!isStaff(interaction.member)) {
       return interaction.reply({
         content: 'Só a equipe pode aprovar pagamentos.',
@@ -528,6 +538,7 @@ function createBot({ client, cfg, db, license }) {
   // ───────────── CANCELAMENTO ─────────────
 
   async function onCancel(interaction, orderId) {
+    if (shop.store.get(orderId)) return interaction.reply({content:'Use o botão Cancelar do novo carrinho.', flags:EPHEMERAL});
     const order = db.getOrder(orderId);
 
     if (!order) {
@@ -665,9 +676,11 @@ function createBot({ client, cfg, db, license }) {
   }
 
   const admin = require('./admin').createAdmin({db, license, fmtPlan, sendLog});
+  const shop = require('./shop').createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog});
 
   async function handleInteraction(interaction) {
     if (interaction.guildId !== cfg.guildId) return;
+    if ((interaction.isButton() || interaction.isModalSubmit()) && interaction.customId.startsWith('shop:')) return shop.handle(interaction);
 
     if (interaction.isButton() && interaction.customId.startsWith('sales:')) {
       if (!staffGuard(interaction)) return;
@@ -676,6 +689,8 @@ function createBot({ client, cfg, db, license }) {
     }
     if (interaction.isChatInputCommand()) {
       const handlers = {
+        cupom: shop.couponCommand,
+        entrega: shop.deliveryCommand,
         painel: cmdPainel,
         pedidos: cmdPedidos,
         gerar: cmdGerar,
@@ -729,10 +744,12 @@ function createBot({ client, cfg, db, license }) {
 
     try {
       const now = nowSec();
+      await shop.sweep();
 
       for (const order of db.expirablePending(
         now - cfg.orderTtlMinutes * 60
       )) {
+        if (shop.protected(order.id)) continue;
         if (!db.cancel(
           order.id,
           'expired',

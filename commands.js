@@ -8,6 +8,24 @@ const planChoices = PLANS.map((p) => ({ name: `${p.label} (${p.duration})`, valu
 const staffOnly = PermissionFlagsBits.ManageGuild;
 
 const definitions = [
+  new SlashCommandBuilder().setName('cupom').setDescription('Gerenciar cupons da loja').setDefaultMemberPermissions(staffOnly)
+    .addSubcommand(s=>s.setName('listar').setDescription('Ver cupons cadastrados'))
+    .addSubcommand(s=>s.setName('desativar').setDescription('Desativar um cupom para novas cobranças')
+      .addStringOption(o=>o.setName('codigo').setDescription('Código do cupom').setRequired(true)))
+    .addSubcommand(s=>s.setName('criar').setDescription('Criar um cupom percentual')
+      .addStringOption(o=>o.setName('codigo').setDescription('Código do cupom').setRequired(true).setMaxLength(24))
+      .addIntegerOption(o=>o.setName('percentual').setDescription('Desconto em porcentagem').setRequired(true).setMinValue(1).setMaxValue(90))
+      .addIntegerOption(o=>o.setName('dias').setDescription('Dias de validade').setRequired(true).setMinValue(1).setMaxValue(365))
+      .addIntegerOption(o=>o.setName('usos').setDescription('Máximo de pedidos com este cupom').setRequired(true).setMinValue(1).setMaxValue(1000000))
+      .addIntegerOption(o=>o.setName('minimo_centavos').setDescription('Valor mínimo do pedido em centavos').setMinValue(0).setMaxValue(1000000))),
+  new SlashCommandBuilder().setName('entrega').setDescription('Conferir entregas de múltiplas keys').setDefaultMemberPermissions(staffOnly)
+    .addSubcommand(s=>s.setName('consultar').setDescription('Ver os IDs das licenças de um pedido')
+      .addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
+    .addSubcommand(s=>s.setName('resolver').setDescription('Registrar uma licença conferida no gerador para uma emissão incerta')
+      .addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido pago').setRequired(true).setMinValue(1))
+      .addIntegerOption(o=>o.setName('posicao').setDescription('Posição da key com emissão incerta').setRequired(true).setMinValue(1).setMaxValue(5))
+      .addIntegerOption(o=>o.setName('licenca').setDescription('ID da licença conferida no gerador').setRequired(true).setMinValue(1))
+      .addStringOption(o=>o.setName('key').setDescription('Key da licença conferida, no plano correto').setRequired(true).setMaxLength(200))),
   new SlashCommandBuilder()
     .setName('painel')
     .setDescription('Envia o painel de vendas neste canal')

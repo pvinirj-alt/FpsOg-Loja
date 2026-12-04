@@ -27,7 +27,7 @@ client.once(Events.ClientReady, async (c) => {
   try {
     const guild = await c.guilds.fetch(cfg.guildId);
     await guild.commands.set(definitions);
-    console.log('Comandos registrados: /painel /logs /pedidos /gerar /revogar');
+    console.log('Comandos registrados: /painel /logs /pedidos /gerar /revogar /cupom /entrega');
   } catch (err) {
     console.error('Falha ao registrar comandos (o bot está no servidor certo? GUILD_ID correto?)', err);
   }

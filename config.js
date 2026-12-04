@@ -75,8 +75,13 @@ module.exports = {
     keyType: optional('PIX_KEY_TYPE', 'Chave'),
     name: optional('PIX_NAME'),
   },
+  zpay: {
+    clientId: optional('ZPAY_CLIENT_ID'),
+    clientSecret: optional('ZPAY_CLIENT_SECRET'),
+  },
   orderTtlMinutes: number('ORDER_TTL_MINUTES', 30),
   closeDelayMinutes: number('CLOSE_DELAY_MINUTES', 10),
+  reminderMinutes: number('CART_REMINDER_MINUTES', 5),
 
   // Modo API (gerador hospedado): LICENSE_API_URL + LICENSE_API_TOKEN.
   // Modo local (server.py na mesma máquina): LICENSE_PYTHON + LICENSE_SCRIPT + LICENSE_DB.
