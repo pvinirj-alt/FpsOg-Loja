@@ -681,6 +681,35 @@ function createBot({ client, cfg, db, license }) {
     }
   }
 
+  async function cmdActiveKeys(interaction) {
+    if(!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return interaction.reply({content:'Comando exclusivo da administração.',flags:EPHEMERAL});
+    const page=interaction.options.getInteger('pagina')||1;
+    await interaction.deferReply({flags:EPHEMERAL});
+    try {
+      const result=await license.listActive(page);
+      const pages=Math.max(1,Math.ceil(result.total/result.pageSize));
+      if(page>pages) return interaction.editReply('Página inexistente. Total de páginas: '+pages+'.');
+      // Both modern multi-license orders and legacy single-license orders.
+      const find=db.raw.prepare(`SELECT DISTINCT o.id FROM orders o
+        LEFT JOIN order_keys k ON k.order_id=o.id
+        WHERE o.license_id=? OR k.license_id=?
+        ORDER BY o.id`);
+      const rows=result.licenses.map(x=>{
+        const orders=find.all(x.id,x.id).map(o=>'#'+o.id).join(', ')||'Sem pedido vinculado';
+        const plan=getPlan(x.plan)?.label||x.plan;
+        return '**Licença #'+x.id+'** • Pedido '+orders+'\nPlano: '+plan+' • '+(x.expires===null?'Vitalícia':'Expira <t:'+x.expires+':R>');
+      });
+      const embed=new EmbedBuilder().setColor(0xffffff).setTitle(emoji.text('key','Keys ativas'))
+        .setDescription('**Total:** '+result.total+' • Página '+page+'/'+pages+'\n\n'+(rows.join('\n\n')||'Nenhuma licença ativa.'))
+        .setFooter({text:'Somente licenças ativadas, não revogadas e dentro da validade.'});
+      if(pages>page) embed.addFields({name:'Próxima página',value:'/key ativas pagina:'+(page+1)});
+      return interaction.editReply({embeds:[embed],allowedMentions:{parse:[]}});
+    } catch(err) {
+      console.warn('Consulta de licenças falhou:',err.message);
+      return interaction.editReply('Não foi possível consultar as licenças agora. Confira se o serviço está atualizado e tente novamente.');
+    }
+  }
+
   const admin = require('./admin').createAdmin({db, license, fmtPlan, sendLog});
   const shop = require('./shop').createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,emojiStyle:emoji});
 
@@ -698,6 +727,7 @@ function createBot({ client, cfg, db, license }) {
         cupom: shop.couponCommand,
         entrega: shop.deliveryCommand,
         pagamento: shop.paymentCommand,
+        key: cmdActiveKeys,
         painel: cmdPainel,
         pedidos: cmdPedidos,
         gerar: cmdGerar,

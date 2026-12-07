@@ -21,6 +21,16 @@ function checkPlan(plan) {
  *   POST /admin/revoke  corpo: o ID da licença       -> "revoked" | 404
  * Autenticação: cabeçalho "Authorization: Bearer <LICENSE_API_TOKEN>".
  */
+function validateActivePage(data,page) {
+  if(!data || !Number.isSafeInteger(data.total) || data.total<0 || data.page!==page || data.pageSize!==10 || !Array.isArray(data.licenses) || data.licenses.length>10) throw Error('Resposta inválida da consulta de licenças');
+  return {...data,licenses:data.licenses.map(x=>{
+    if(!Number.isSafeInteger(x.id)||x.id<1||!PLAN_IDS.includes(x.plan)||!Number.isSafeInteger(x.activated)||x.activated<0||!(x.expires===null||Number.isSafeInteger(x.expires))) throw Error('Dados inválidos da licença');
+    return {id:x.id,plan:x.plan,activated:x.activated,expires:x.expires};
+  })};
+}
+function checkPage(page) {
+  if(!Number.isInteger(page)||page<1||page>1000000) throw Error('Página inválida');
+}
 function createApiLicense({ apiUrl, apiToken }) {
   const base = apiUrl.replace(/\/+$/, '');
 
@@ -36,6 +46,12 @@ function createApiLicense({ apiUrl, apiToken }) {
   }
 
   return {
+    async listActive(page=1) {
+      checkPage(page);
+      const {status,text}=await post('/admin/active',String(page));
+      if(status!==200) throw Error('Consulta de licenças respondeu HTTP '+status);
+      return validateActivePage(JSON.parse(text),page);
+    },
     async issueKey(plan) {
       checkPlan(plan);
       const { status, text } = await post('/admin/issue', plan);
@@ -77,6 +93,14 @@ function createCliLicense({ python, script, db }) {
   }
 
   return {
+    async listActive(page=1) {
+      checkPage(page);
+      const rows=JSON.parse(await run(['list']));
+      const now=Math.floor(Date.now()/1000);
+      const active=rows.filter(x=>x.revoked===0 && Number.isInteger(x.activated) && x.activated<=now && (x.expires===null||x.expires>now))
+        .sort((a,b)=>(a.expires??Infinity)-(b.expires??Infinity)||a.id-b.id);
+      return validateActivePage({total:active.length,page,pageSize:10,licenses:active.slice((page-1)*10,page*10)},page);
+    },
     async issueKey(plan) {
       checkPlan(plan);
       const out = await run(['issue', plan]);

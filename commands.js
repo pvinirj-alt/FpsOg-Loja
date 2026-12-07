@@ -8,6 +8,9 @@ const planChoices = PLANS.map((p) => ({ name: `${p.label} (${p.duration})`, valu
 const staffOnly = PermissionFlagsBits.ManageGuild;
 
 const definitions = [
+  new SlashCommandBuilder().setName('key').setDescription('Consultar licenças').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand(s=>s.setName('ativas').setDescription('Listar licenças ativadas e dentro da validade')
+      .addIntegerOption(o=>o.setName('pagina').setDescription('Página da consulta').setMinValue(1).setMaxValue(1000000))),
   new SlashCommandBuilder().setName('pagamento').setDescription('Conferir cobranças com falha').setDefaultMemberPermissions(staffOnly)
     .addSubcommand(s=>s.setName('consultar').setDescription('Ver estado e referência da cobrança').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
     .addSubcommand(s=>s.setName('retomar').setDescription('Retomar consulta da cobrança original').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
