@@ -2,6 +2,8 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('
 const { formatBRL } = require('./plans');
 
 function createAdmin({ db, license, fmtPlan, sendLog }) {
+  // One in-flight revocation per ID. The server operation itself is idempotent.
+  const revoking = new Set();
   function history(i, page, customer, since) {
     const rows = db.sales.all(customer, since, 9, page * 8);
     const lines = rows.slice(0, 8).map(o =>
@@ -37,17 +39,28 @@ function createAdmin({ db, license, fmtPlan, sendLog }) {
     try { click = await msg.awaitMessageComponent({filter:b=>b.user.id===i.user.id && b.customId==='confirm-revoke', time:60000}); }
     catch { return i.editReply({content:'Confirmação expirada.', components:[]}); }
     await click.deferUpdate();
-    if (!db.claimRevoke.run(id,i.user.id,reason).changes) return i.editReply({content:'Já existe uma revogação registrada ou em verificação para essa licença.',components:[]});
-    let done;
-    try { done = await license.revokeLicense(id); }
-    catch { return i.editReply({content:'Resultado incerto. Confira a licença no gerador antes de repetir a operação.',components:[]}); }
-    if (!done) {
-      db.dropClaim.run(id);
-      return i.editReply({content:'Licença não encontrada no gerador.',components:[]});
-    }
-    db.finishRevoke.run(Math.floor(Date.now()/1000),id);
-    await i.editReply({content:`Licença ${id} revogada.`,components:[]});
-    await sendLog(new EmbedBuilder().setTitle('Licença revogada').setDescription(`Licença ${id} · <@${i.user.id}>\n${reason}`));
+    if (revoking.has(id)) return i.editReply({content:'Revogação em andamento. Aguarde a confirmação.',components:[]});
+    revoking.add(id);
+    try {
+      // Preserve prior audit records; a failed request never permanently blocks a retry.
+      db.claimRevoke.run(id,i.user.id,reason);
+      try { await license.revokeLicense(id); }
+      catch { /* A timeout can occur after the server has committed the revocation. */ }
+      let result;
+      try { result = await license.getStatus(id); }
+      catch {
+        return i.editReply({content:'Revogação NÃO confirmada: gerador indisponível. Execute /revogar novamente para tentar e conferir. Não considere a licença bloqueada.',components:[]});
+      }
+      if (!result.license) {
+        return i.editReply({content:'Licença não encontrada no gerador consultado. Revogação não confirmada; confira o serviço correto.',components:[]});
+      }
+      if (result.license.revoked!==1) {
+        return i.editReply({content:'Revogação NÃO confirmada: a licença ainda não está revogada no gerador. Tente /revogar novamente.',components:[]});
+      }
+      db.finishRevoke.run(Math.floor(Date.now()/1000),id);
+      await i.editReply({content:`Licença ${id} revogada. Status confirmado no gerador.`,components:[]});
+      await sendLog(new EmbedBuilder().setTitle('Licença revogada • confirmada').setDescription(`Licença ${id} · <@${i.user.id}>\n${reason}`));
+    } finally { revoking.delete(id); }
   }
   return {history,revoke};
 }
