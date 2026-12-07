@@ -8,50 +8,54 @@ const {createZpay,verifyPaid}=require('./zpay');
 const {createVault}=require('./key-vault');
 const {nowSec}=require('./fulfillment');
 const path=require('node:path');
+const {createEmojiStyle}=require('./emoji-style');
 
-function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault: suppliedVault,gateway: suppliedGateway}) {
+function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault: suppliedVault,gateway: suppliedGateway,emojiStyle: suppliedEmojiStyle}) {
   const store=createStore(db.raw);
+  const emoji=suppliedEmojiStyle || createEmojiStyle(client,cfg.guildId);
+  const buttonIcons={checkout:'pix',quantity:'settings',more:'key',coupon:'coupon',cancel:'cancel',approve:'success',pix:'pix',check:'refresh'};
   const gateway=suppliedGateway===undefined ? createZpay(cfg.zpay || {}) : suppliedGateway;
   let vault=suppliedVault;
   const getVault=()=>vault || (vault=createVault(cfg.dbFile));
   const busy=new Set(), nextCheck=new Map();
   const retrySeconds=[15,30,60,120,300];
   const reviewAfter=600;
-  const button=(id,action,label,style=ButtonStyle.Secondary)=>new ButtonBuilder()
-    .setCustomId(`shop:${action}:${id}`).setLabel(label).setStyle(style);
+  const button=(id,action,label,style=ButtonStyle.Secondary)=>emoji.button(new ButtonBuilder()
+    .setCustomId(`shop:${action}:${id}`).setLabel(label).setStyle(style),buttonIcons[action]);
   const row=(...buttons)=>new ActionRowBuilder().addComponents(...buttons);
   function payload(o) {
     const plan=getPlan(o.plan), cart=o.state==='cart';
     const color=['failed','expired','cancelled'].includes(o.state)?0xda373c:o.state==='payment_review'||o.cancel_requested?0xf0b232:o.state==='paid'||o.state==='delivered'?0x248046:0xffffff;
+    const statusIcon=cart?'cart':o.state==='cancelled'?'cancel_red':o.state==='failed'||o.state==='expired'?'warning_yellow':o.state==='paid'||o.state==='delivered'?'success_green':o.state==='payment_review'||o.failure_count||o.cancel_requested?'warning_yellow':'pix';
     const embed=new EmbedBuilder().setColor(color)
-      .setTitle(`${cart?'Resumo do pedido':'Pagamento'} • #${o.id}`)
+      .setTitle(emoji.text(statusIcon,`${cart?'Resumo do pedido':o.state==='cancelled'?'Pedido cancelado':'Pagamento'} • #${o.id}`))
       .setDescription(`**${cfg.productName} — ${plan.label}**\n${o.quantity} key(s) • ${formatBRL(plan.priceCents)} por unidade\nDuração de cada key: ${plan.duration}`)
-      .addFields({name:'Subtotal',value:formatBRL(plan.priceCents*o.quantity),inline:true},
-        {name:'Desconto',value:o.coupon?`${o.coupon} • −${formatBRL(o.discount_cents)}`:'Sem cupom',inline:true},
-        {name:'Total à vista',value:`**${formatBRL(o.price_cents)}**`,inline:true})
+      .addFields({name:emoji.text('wallet','Subtotal'),value:formatBRL(plan.priceCents*o.quantity),inline:true},
+        {name:emoji.text('coupon','Desconto'),value:o.coupon?`${o.coupon} • −${formatBRL(o.discount_cents)}`:'Sem cupom',inline:true},
+        {name:emoji.text('pix','Total à vista'),value:`**${formatBRL(o.price_cents)}**`,inline:true})
       .setFooter({text:'FPS OG • Cada key tem sua própria ativação.'});
     const components=[];
     if(cart) {
-      embed.addFields({name:'Pagamento',value:`Confira o total antes de gerar o Pix.\nCarrinho expira <t:${Math.floor(o.created_at+cfg.orderTtlMinutes*60)}:R>.`});
+      embed.addFields({name:emoji.text('secure','Pagamento'),value:`Confira o total antes de gerar o Pix.\nCarrinho expira <t:${Math.floor(o.created_at+cfg.orderTtlMinutes*60)}:R>.`});
       if(cfg.panelImageUrl) embed.setImage(cfg.panelImageUrl);
       components.push(row(button(o.id,'checkout','Pagar via Pix',ButtonStyle.Success),button(o.id,'quantity','Editar quantidade'),button(o.id,'more','+ Mais uma key').setDisabled(o.quantity>=5)));
       components.push(row(button(o.id,'coupon','Aplicar cupom'),button(o.id,'cancel','Cancelar',ButtonStyle.Danger)));
     } else if(o.state==='manual') {
-      embed.addFields({name:'Pix manual',value:`Pague ${formatBRL(o.price_cents)} e envie o comprovante neste canal.\nFavorecido: ${cfg.pix.name || 'Consulte a equipe'}\nChave: ${cfg.pix.key}`});
+      embed.addFields({name:emoji.text('pix','Pix manual'),value:`Pague ${formatBRL(o.price_cents)} e envie o comprovante neste canal.\nFavorecido: ${cfg.pix.name || 'Consulte a equipe'}\nChave: ${cfg.pix.key}`});
       components.push(row(button(o.id,'approve','Aprovar pagamento (equipe)',ButtonStyle.Success),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
     } else if(o.state==='pending') {
-      embed.addFields({name:o.cancel_requested?'Cancelamento solicitado':'Pix gerado',value:o.cancel_requested?'Aguardando a confirmação ou expiração da cobrança. Não efetue outro pagamento.':'Use o botão abaixo para copiar o código ou ver o QR Code. A confirmação é automática.'});
+      embed.addFields({name:emoji.text(o.cancel_requested?'warning_yellow':'pix',o.cancel_requested?'Cancelamento solicitado':'Pix gerado'),value:o.cancel_requested?'Aguardando a confirmação ou expiração da cobrança. Não efetue outro pagamento.':'Use o botão abaixo para copiar o código ou ver o QR Code. A confirmação é automática.'});
       components.push(o.cancel_requested?row(button(o.id,'check','Verificar pagamento')):row(button(o.id,'pix','Pix Copia e Cola',ButtonStyle.Success),button(o.id,'check','Verificar pagamento'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
     } else if(o.state==='creating') {
-      embed.addFields({name:o.cancel_requested?'Cancelamento solicitado':o.failure_count?'Instabilidade no pagamento':'Consultando a cobrança',value:o.cancel_requested?'Vamos consultar a cobrança original antes de encerrar. Não faça outro pagamento.':o.failure_count?'A ZPay não respondeu. O bot tentará recuperar a cobrança original. Não pague novamente.':'Estamos consultando a ZPay. Não faça outro pagamento.'});
+      embed.addFields({name:emoji.text(o.cancel_requested||o.failure_count?'warning_yellow':'pending',o.cancel_requested?'Cancelamento solicitado':o.failure_count?'Instabilidade no pagamento':'Consultando a cobrança'),value:o.cancel_requested?'Vamos consultar a cobrança original antes de encerrar. Não faça outro pagamento.':o.failure_count?'A ZPay não respondeu. O bot tentará recuperar a cobrança original. Não pague novamente.':'Estamos consultando a ZPay. Não faça outro pagamento.'});
       components.push(o.cancel_requested?row(button(o.id,'check','Verificar novamente')):row(button(o.id,'check','Verificar novamente'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
     } else if(o.state==='payment_review') {
-      embed.addFields({name:'Pagamento em conferência',value:'Não foi possível confirmar a situação com a ZPay. Não faça outro pagamento. A equipe precisa conferir o pedido antes de liberá-lo.'});
+      embed.addFields({name:emoji.text('warning_yellow','Pagamento em conferência'),value:'Não foi possível confirmar a situação com a ZPay. Não faça outro pagamento. A equipe precisa conferir o pedido antes de liberá-lo.'});
       if(!o.cancel_requested) components.push(row(button(o.id,'cancel','Solicitar cancelamento',ButtonStyle.Danger)));
     } else if(o.state==='paid') {
-      embed.addFields({name:'Pagamento confirmado',value:'Preparando suas keys. Se houver atraso, chame a equipe neste canal.'});
+      embed.addFields({name:emoji.text('success_green','Pagamento confirmado'),value:'Preparando suas keys. Se houver atraso, chame a equipe neste canal.'});
     } else {
-      embed.addFields({name:'Situação',value:({delivered:'Keys entregues.',review:'Pagamento recebido. A entrega precisa de conferência da equipe.',expired:'Pix expirado. Abra um novo pedido.',failed:'Cobrança não concluída. Abra um novo pedido.',cancelled:o.reference?'Pedido cancelado. Não pague o Pix anterior. Se já pagou, abra um ticket e informe o número do pedido.':'Pedido cancelado. Este canal será fechado.'})[o.state] || o.state});
+      embed.addFields({name:emoji.text(o.state==='cancelled'?'cancel_red':o.state==='delivered'?'success_green':'warning_yellow','Situação'),value:({delivered:'Keys entregues.',review:'Pagamento recebido. A entrega precisa de conferência da equipe.',expired:'Pix expirado. Abra um novo pedido.',failed:'Cobrança não concluída. Abra um novo pedido.',cancelled:o.reference?'Pedido cancelado. Não pague o Pix anterior. Se já pagou, abra um ticket e informe o número do pedido.':'Pedido cancelado. Este canal será fechado.'})[o.state] || o.state});
     }
     const files=[];
     if(cart && !cfg.panelImageUrl) {
@@ -85,14 +89,14 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
     // Closing is independent of the payment API and its polling loop.
     if(o.channel_id && !o.channel_deleted) setTimeout(()=>deleteCancelledChannel(id).catch(e=>console.warn('Falha ao fechar pedido #'+id+': '+e.message)),10000);
     if(o.reference) {
-      void sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle('Pedido cancelado localmente')
+      void sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle(emoji.text('cancel_red','Pedido cancelado localmente'))
         .setDescription('Pedido #'+id+' • cliente <@'+o.user_id+'> • referência '+o.reference+' • ID ZPay '+(o.payment_id||'—')+' • Pix não cancelado na gateway; conferir se houver pagamento.')).catch(()=>{});
     }
     return true;
   }
   async function recordLate(id,p) {
     if(store.recordLatePayment(id,p) && p.status==='paid') {
-      await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle('Pagamento recebido após cancelamento').setDescription('Pedido #'+id+' • conferir pagamento pelo ID registrado e tratar via ticket. Nenhuma entrega automática.'));
+      await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle(emoji.text('warning_yellow','Pagamento recebido após cancelamento')).setDescription('Pedido #'+id+' • conferir pagamento pelo ID registrado e tratar via ticket. Nenhuma entrega automática.'));
     }
   }
   async function notify(o) {
@@ -100,7 +104,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
     const text=keys.map((k,i)=>`Key ${i+1} (licença ${k.license_id}): ${getVault().open(k.sealed_key)}`).join('\n');
     await deliverToBuyer({order:o,key:text,licenseId:keys.map(k=>k.license_id).join(', '),approvedBy:'ZPAY/LOJA'});
     store.notified(o.id,nowSec(),cfg.closeDelayMinutes*60);
-    await sendLog(new EmbedBuilder().setTitle('Compra entregue').setColor(0x39d98a)
+    await sendLog(new EmbedBuilder().setTitle(emoji.text('success_green','Compra entregue')).setColor(0x39d98a)
       .setDescription(`Pedido #${o.id} • <@${o.user_id}>\n${o.quantity} key(s) • ${formatBRL(o.price_cents)}\nLicenças: ${keys.map(k=>k.license_id).join(', ')}${o.coupon?'\nCupom: '+o.coupon:''}`));
   }
   async function fulfill(o) {
@@ -158,7 +162,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
           if(store.get(id).state!=='delivered') {
             store.state(id,'review',nowSec());
             await refresh(id);
-            await sendLog(new EmbedBuilder().setTitle('Conferir entrega').setDescription(`Pedido #${id}: pagamento recebido; verifique as licenças no gerador. Use /entrega para consultar e resolver.`));
+            await sendLog(new EmbedBuilder().setTitle(emoji.text('support','Conferir entrega')).setDescription(`Pedido #${id}: pagamento recebido; verifique as licenças no gerador. Use /entrega para consultar e resolver.`));
           }
           throw e;
         }
@@ -175,7 +179,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
         const note=e.status?'ZPay HTTP '+e.status:e.pause?'Conferência necessária':'Falha de comunicação ou resposta inválida';
         store.paymentFailure(id,count,nowSec()+wait,pause,note);
         await refresh(id);
-        if(pause) await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle('Pagamento precisa de conferência').setDescription('Pedido #'+id+' • '+note+' • use /pagamento consultar ou retomar.'));
+        if(pause) await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle(emoji.text('warning_yellow','Pagamento precisa de conferência')).setDescription('Pedido #'+id+' • '+note+' • use /pagamento consultar ou retomar.'));
       }
       console.warn('Pedido #'+id+': '+(e.status?'ZPay HTTP '+e.status:current && ['creating','pending'].includes(current.state)?'Falha de comunicação ou resposta inválida':e.message));
     } finally { busy.delete(id); }
@@ -300,7 +304,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       if(o.state!=='payment_review' || o.payment_id || !i.options.getBoolean('confirmado',true)) return reply('Somente cobrança sem ID, em conferência, após verificar no painel que não existe Pix. Se houver ID, retome a consulta.');
       if(!store.finishUnpaid(id,'cancelled',nowSec(),nowSec()+10,'Equipe confirmou ausência de cobrança no painel',i.user.id)) return reply('O estado do pedido mudou.');
       await refresh(id);
-      await sendLog(new EmbedBuilder().setTitle('Pedido encerrado após conferência').setDescription('Pedido #'+id+' • equipe '+i.user.id));
+      await sendLog(new EmbedBuilder().setTitle(emoji.text('success','Pedido encerrado após conferência')).setDescription('Pedido #'+id+' • equipe '+i.user.id));
       return reply('Pedido encerrado. O histórico foi preservado.');
     }
     return reply('Ação inválida.');

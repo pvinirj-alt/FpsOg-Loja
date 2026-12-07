@@ -21,6 +21,13 @@ if (cfg.license.apiUrl) {
 client.once(Events.ClientReady, async (c) => {
   console.log(`Bot online como ${c.user.tag}`);
 
+  try {
+    const count=await bot.loadEmojis();
+    console.log('Emojis personalizados disponíveis: '+count+'/19. Ausentes usam símbolos padrão.');
+  } catch(err) {
+    console.warn('Não foi possível carregar emojis personalizados; usando símbolos padrão.',err.message);
+  }
+
   const recovered = db.recoverStuck();
   if (recovered) console.log(`${recovered} pedido(s) que estavam sendo entregues voltaram para "pendente".`);
 

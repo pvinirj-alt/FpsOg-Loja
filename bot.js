@@ -44,6 +44,7 @@ function bannerAttachment() {
 }
 
 function createBot({ client, cfg, db, license }) {
+  const emoji=require('./emoji-style').createEmojiStyle(client,cfg.guildId);
 
   // ───────────── HELPERS ─────────────
 
@@ -433,7 +434,7 @@ function createBot({ client, cfg, db, license }) {
           embeds: [
             new EmbedBuilder()
               .setColor(COLOR.ok)
-              .setTitle('Pagamento aprovado!')
+              .setTitle(emoji.text('success_green','Pagamento aprovado!'))
               .setDescription(
                 `Sua compra foi enviada no seu **privado**. Este canal fecha em ${closeMin} min.`
               ),
@@ -447,7 +448,7 @@ function createBot({ client, cfg, db, license }) {
             keyEmbed(order, key),
             new EmbedBuilder()
               .setColor(COLOR.warn)
-              .setTitle('Seu privado está fechado')
+              .setTitle(emoji.text('warning_yellow','Seu privado está fechado'))
               .setDescription(
                 `Não consegui te enviar por DM, então a key está acima — **copie agora**. Este canal fecha em ${closeMin} min.`
               ),
@@ -520,7 +521,7 @@ function createBot({ client, cfg, db, license }) {
       );
     }
 
-    await sendLog(new EmbedBuilder().setColor(COLOR.ok).setTitle('Venda confirmada!')
+    await sendLog(new EmbedBuilder().setColor(COLOR.ok).setTitle(emoji.text('success_green','Venda confirmada!'))
       .setDescription('🎉 Mais uma compra aprovada na FPS OG!')
       .addFields({name:'Pedido',value:'#'+orderId,inline:true},
         {name:'Cliente',value:'<@'+result.order.user_id+'>',inline:true},
@@ -641,7 +642,7 @@ function createBot({ client, cfg, db, license }) {
       embeds: [
         new EmbedBuilder()
           .setColor(COLOR.main)
-          .setTitle('Últimos pedidos')
+          .setTitle(emoji.text('cart','Últimos pedidos'))
           .setDescription(result),
       ],
       flags: EPHEMERAL,
@@ -681,7 +682,7 @@ function createBot({ client, cfg, db, license }) {
   }
 
   const admin = require('./admin').createAdmin({db, license, fmtPlan, sendLog});
-  const shop = require('./shop').createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog});
+  const shop = require('./shop').createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,emojiStyle:emoji});
 
   async function handleInteraction(interaction) {
     if (interaction.guildId !== cfg.guildId) return;
@@ -789,7 +790,7 @@ function createBot({ client, cfg, db, license }) {
           embeds: [
             new EmbedBuilder()
               .setColor(COLOR.off)
-              .setTitle(`Pedido #${order.id} expirado`)
+              .setTitle(emoji.text('warning_yellow',`Pedido #${order.id} expirado`))
               .setDescription(
                 'O prazo para pagamento acabou. Abra um novo pedido no painel quando quiser.'
               ),
@@ -799,7 +800,7 @@ function createBot({ client, cfg, db, license }) {
         await sendLog(
           new EmbedBuilder()
             .setColor(COLOR.off)
-            .setTitle(`Pedido #${order.id} expirou`)
+            .setTitle(emoji.text('warning_yellow',`Pedido #${order.id} expirou`))
             .setDescription(
               `${fmtPlan(order)} • <@${order.user_id}>`
             )
@@ -827,6 +828,7 @@ function createBot({ client, cfg, db, license }) {
 
   return {
     handleInteraction,
+    loadEmojis: emoji.load,
     onChannelDelete,
     sweep,
     panelPayload,
