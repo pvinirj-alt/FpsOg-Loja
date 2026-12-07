@@ -28,6 +28,22 @@ function validateActivePage(data,page) {
     return {id:x.id,plan:x.plan,activated:x.activated,expires:x.expires};
   })};
 }
+function validateStatusRow(x) {
+  const timestamp=v=>Number.isSafeInteger(v)&&v>=0;
+  if(!x||!Number.isSafeInteger(x.id)||x.id<1||!PLAN_IDS.includes(x.plan)||!timestamp(x.created)||
+      !(x.activated===null||timestamp(x.activated))||!(x.expires===null||timestamp(x.expires))||![0,1].includes(x.revoked)) throw Error('Dados inválidos da licença');
+  return {id:x.id,plan:x.plan,created:x.created,activated:x.activated,expires:x.expires,revoked:x.revoked};
+}
+function validateInventory(d,page) {
+  if(!d||d.page!==page||d.pageSize!==10||![d.now,d.total,d.active,d.pending].every(v=>Number.isSafeInteger(v)&&v>=0)||
+     d.active+d.pending!==d.total||!Array.isArray(d.licenses)||d.licenses.length>10) throw Error('Resposta inválida da consulta');
+  return {...d,licenses:d.licenses.map(validateStatusRow)};
+}
+function validateStatus(d,id) {
+  if(!d||!Number.isSafeInteger(d.now)||d.now<0||!(d.license===null||d.license?.id===id)) throw Error('Resposta inválida da consulta');
+  return {now:d.now,license:d.license===null?null:validateStatusRow(d.license)};
+}
+function checkId(id) { if(!Number.isSafeInteger(id)||id<1) throw Error('ID inválido'); }
 function checkPage(page) {
   if(!Number.isInteger(page)||page<1||page>1000000) throw Error('Página inválida');
 }
@@ -46,6 +62,18 @@ function createApiLicense({ apiUrl, apiToken }) {
   }
 
   return {
+    async listInventory(page=1) {
+      checkPage(page);
+      const {status,text}=await post('/admin/inventory',String(page));
+      if(status!==200) throw Error('Consulta de licenças respondeu HTTP '+status);
+      return validateInventory(JSON.parse(text),page);
+    },
+    async getStatus(id) {
+      checkId(id);
+      const {status,text}=await post('/admin/status',String(id));
+      if(status!==200) throw Error('Consulta de licença respondeu HTTP '+status);
+      return validateStatus(JSON.parse(text),id);
+    },
     async listActive(page=1) {
       checkPage(page);
       const {status,text}=await post('/admin/active',String(page));
@@ -93,6 +121,20 @@ function createCliLicense({ python, script, db }) {
   }
 
   return {
+    async listInventory(page=1) {
+      checkPage(page);
+      const rows=JSON.parse(await run(['list']));
+      const now=Math.floor(Date.now()/1000);
+      const valid=rows.filter(x=>x.revoked===0&&(x.activated===null||x.activated<=now)&&(x.expires===null||x.expires>now))
+        .sort((a,b)=>Number(a.activated===null)-Number(b.activated===null)||(a.expires??Infinity)-(b.expires??Infinity)||a.id-b.id);
+      const active=valid.filter(x=>x.activated!==null).length;
+      return validateInventory({now,total:valid.length,active,pending:valid.length-active,page,pageSize:10,licenses:valid.slice((page-1)*10,page*10)},page);
+    },
+    async getStatus(id) {
+      checkId(id);
+      const rows=JSON.parse(await run(['list']));
+      return validateStatus({now:Math.floor(Date.now()/1000),license:rows.find(x=>x.id===id)||null},id);
+    },
     async listActive(page=1) {
       checkPage(page);
       const rows=JSON.parse(await run(['list']));

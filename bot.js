@@ -684,26 +684,46 @@ function createBot({ client, cfg, db, license }) {
 
   async function cmdActiveKeys(interaction) {
     if(!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return interaction.reply({content:'Comando exclusivo da administração.',flags:EPHEMERAL});
-    const page=interaction.options.getInteger('pagina')||1;
     await interaction.deferReply({flags:EPHEMERAL});
     try {
-      const result=await license.listActive(page);
+      const find=db.raw.prepare("SELECT DISTINCT o.id,o.status FROM orders o LEFT JOIN order_keys k ON k.order_id=o.id WHERE o.license_id=? OR k.license_id=? ORDER BY o.id LIMIT 10");
+      const linked=x=>{
+        const matches=find.all(x.id,x.id);
+        return matches.length?'Pedido '+matches.map(o=>'#'+o.id+(o.status==='delivered'?' (entregue)':'')).join(', '):'Sem pedido vinculado • entrega manual não verificável';
+      };
+      const state=(x,now)=>x.revoked?'Revogada':x.expires!==null&&x.expires<=now?'Expirada':x.activated===null?'Não ativada':x.activated>now?'Data de ativação inconsistente':'Ativa';
+      const plan=x=>getPlan(x.plan)?.label||x.plan;
+      if(interaction.options.getSubcommand()==='consultar'){
+        const id=interaction.options.getInteger('licenca',true);
+        const result=await license.getStatus(id);
+        const x=result.license;
+        if(!x)return interaction.editReply('Licença #'+id+' não encontrada no serviço consultado.');
+        const status=state(x,result.now);
+        const embed=new EmbedBuilder().setColor(status==='Ativa'?0x248046:status==='Não ativada'?0xf0b232:0xda373c)
+          .setTitle(emoji.text('key','Licença #'+id)).addFields(
+            {name:'Situação',value:status},{name:'Plano',value:plan(x)},
+            {name:'Pedido',value:linked(x)},
+            {name:'Emissão',value:'<t:'+x.created+':F>'},
+            {name:'Primeira ativação',value:x.activated===null?'Não registrada':'<t:'+x.activated+':F>'},
+            {name:'Vencimento',value:x.activated===null&&x.expires===null?'Ainda não iniciado':x.expires===null?'Vitalícia':'<t:'+x.expires+':F> (<t:'+x.expires+':R>)'});
+        return interaction.editReply({embeds:[embed],allowedMentions:{parse:[]}});
+      }
+      const page=interaction.options.getInteger('pagina')||1;
+      const result=await license.listInventory(page);
       const pages=Math.max(1,Math.ceil(result.total/result.pageSize));
-      if(page>pages) return interaction.editReply('Página inexistente. Total de páginas: '+pages+'.');
-      // Both modern multi-license orders and legacy single-license orders.
-      const find=db.raw.prepare(`SELECT DISTINCT o.id FROM orders o
-        LEFT JOIN order_keys k ON k.order_id=o.id
-        WHERE o.license_id=? OR k.license_id=?
-        ORDER BY o.id`);
-      const rows=result.licenses.map(x=>{
-        const orders=find.all(x.id,x.id).map(o=>'#'+o.id).join(', ')||'Sem pedido vinculado';
-        const plan=getPlan(x.plan)?.label||x.plan;
-        return '**Licença #'+x.id+'** • Pedido '+orders+'\nPlano: '+plan+' • '+(x.expires===null?'Vitalícia':'Expira <t:'+x.expires+':R>');
-      });
-      const embed=new EmbedBuilder().setColor(0xffffff).setTitle(emoji.text('key','Keys ativas'))
-        .setDescription('**Total:** '+result.total+' • Página '+page+'/'+pages+'\n\n'+(rows.join('\n\n')||'Nenhuma licença ativa.'))
-        .setFooter({text:'Somente licenças ativadas, não revogadas e dentro da validade.'});
-      if(pages>page) embed.addFields({name:'Próxima página',value:'/key ativas pagina:'+(page+1)});
+      if(page>pages)return interaction.editReply('Página inexistente. Total de páginas: '+pages+'.');
+      const active=[],pending=[];
+      for(const x of result.licenses){
+        const line='**Licença #'+x.id+'** • '+linked(x)+'\nPlano: '+plan(x)+' • '+(x.activated===null?'Validade não iniciada':x.expires===null?'Vitalícia':'Expira <t:'+x.expires+':R>');
+        (x.activated===null?pending:active).push(line);
+      }
+      const sections=[];
+      if(active.length)sections.push(emoji.text('success_green','**ATIVAS**')+'\n'+active.join('\n\n'));
+      if(pending.length)sections.push(emoji.text('pending','**NÃO ATIVADAS**')+'\n'+pending.join('\n\n'));
+      const embed=new EmbedBuilder().setColor(0xffffff).setTitle(emoji.text('key','Keys ativas e não ativadas'))
+        .setDescription('**Ativas:** '+result.active+' • **Não ativadas:** '+result.pending+'\n**Total:** '+result.total+' • Página '+page+'/'+pages+'\n\n'+(sections.join('\n\n')||'Nenhuma licença válida ou não ativada.'))
+        .setFooter({text:'Revogadas e vencidas não aparecem. Emissão manual não comprova entrega.'});
+      if(pages>page)embed.addFields({name:'Próxima página',value:'/key ativas pagina:'+(page+1)});
       return interaction.editReply({embeds:[embed],allowedMentions:{parse:[]}});
     } catch(err) {
       console.warn('Consulta de licenças falhou:',err.message);
