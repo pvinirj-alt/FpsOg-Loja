@@ -290,6 +290,7 @@ function createBot({ client, cfg, db, license }) {
       return resetPanel();
     }
 
+    shop.recoverCancellations();
     let existing = db.getOpenOrderByUser(interaction.user.id);
     if(existing) {
       await checkOrderChannel(existing);
@@ -768,8 +769,8 @@ function createBot({ client, cfg, db, license }) {
 
     try {
       const now = nowSec();
+      shop.recoverCancellations();
       for(const order of db.openOrders()) await checkOrderChannel(order);
-      await shop.sweep();
 
       for (const order of db.expirablePending(
         now - cfg.orderTtlMinutes * 60
@@ -815,6 +816,8 @@ function createBot({ client, cfg, db, license }) {
           else console.warn('Não consegui apagar canal do pedido #'+order.id+'; nova tentativa na próxima manutenção.');
         }
       }
+      // Channel cleanup runs before any possibly slow gateway request.
+      await shop.sweep();
     } catch (err) {
       console.error('Erro na manutenção periódica:', err);
     } finally {

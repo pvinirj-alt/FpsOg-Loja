@@ -89,20 +89,35 @@ function createStore(sql) {
     resumePayment(id, actor, now) {
       return sql.prepare("UPDATE carts SET state=CASE WHEN payment_id IS NULL THEN 'creating' ELSE 'pending' END,failure_count=0,next_check_at=0,updated_at=?,review_actor=? WHERE order_id=? AND state='payment_review'").run(now,actor,id).changes===1;
     },
-    finishUnpaid(id, state, now, deleteAt, note, actor=null) {
+    finishUnpaid(id, state, now, deleteAt, note, actor=null, localCancel=false) {
       return transaction(()=>{
         const o=get(id);
         if(!o || o.status!=='pending' || !['cart','creating','pending','payment_review','manual'].includes(o.state)) return false;
         if(!['cancelled','expired','failed'].includes(state)) throw Error('Estado final inválido.');
         const result=sql.prepare("UPDATE orders SET status=?,finished_at=?,delete_at=? WHERE id=? AND status='pending'").run(state==='failed'?'expired':state,now,deleteAt,id);
         if(result.changes!==1) return false;
-        sql.prepare('UPDATE carts SET state=?,updated_at=?,next_check_at=0,payment_note=?,review_actor=COALESCE(?,review_actor) WHERE order_id=?').run(state,now,note,actor,id);
+        if(localCancel) note=o.state==='cart'?'Cancelado localmente antes de iniciar o pagamento':'Cancelado localmente; situação financeira não confirmada. Conferir Pix no painel ou ticket.';
+        sql.prepare('UPDATE carts SET state=?,updated_at=?,next_check_at=0,payment_note=?,review_actor=COALESCE(?,review_actor),cancel_requested=CASE WHEN ? THEN 1 ELSE cancel_requested END WHERE order_id=?').run(state,now,note,actor,localCancel?1:0,id);
         return true;
       });
     },
+    cancelLocal(id, now, actor) {
+      return this.finishUnpaid(id,'cancelled',now,now+10,null,actor,true);
+    },
+    requestedCancellations() {
+      return sql.prepare("SELECT o.id FROM orders o JOIN carts c ON c.order_id=o.id WHERE o.status='pending' AND c.state IN ('cart','creating','pending','payment_review','manual') AND (c.cancel_requested=1 OR o.channel_deleted=1)").all().map(x=>get(x.id));
+    },
+    recordLatePayment(id,p) {
+      const o=get(id);
+      if(!o || o.state!=='cancelled' || typeof p?.paymentId!=='string' || !p.paymentId || (p.idempotencyKey && p.idempotencyKey!==o.reference)) return false;
+      const other=sql.prepare('SELECT order_id FROM carts WHERE payment_id=? AND order_id<>?').get(p.paymentId,id);
+      if(other) return false;
+      const status=['paid','pending','failed','expired'].includes(p.status)?p.status:'desconhecido';
+      return sql.prepare("UPDATE carts SET payment_id=COALESCE(payment_id,?),payment_note=? WHERE order_id=? AND state='cancelled' AND (payment_id IS NULL OR payment_id=?)").run(p.paymentId,'Cancelado localmente; resposta posterior da ZPay: '+status+'. Conferir no painel ou ticket.',id,p.paymentId).changes===1;
+    },
     state(id, state, now) { sql.prepare('UPDATE carts SET state=?, updated_at=? WHERE order_id=?').run(state, now, id); },
     paid(id, now) { sql.prepare("UPDATE carts SET state='paid', updated_at=? WHERE order_id=? AND state IN ('pending','creating','manual')").run(now, id); },
-    active() { return sql.prepare("SELECT order_id FROM carts WHERE state IN ('creating','pending','paid') OR (state='delivered' AND notified=0)").all().map(x=>get(x.order_id)); },
+    active() { return sql.prepare("SELECT c.order_id FROM carts c JOIN orders o ON o.id=c.order_id WHERE (o.status='pending' AND (c.state='paid' OR (c.cancel_requested=0 AND c.state IN ('creating','pending')))) OR (o.status='delivered' AND c.state='delivered' AND c.notified=0)").all().map(x=>get(x.order_id)); },
     keys(id) { return sql.prepare('SELECT * FROM order_keys WHERE order_id=? ORDER BY slot').all(id); },
     claimSlot(id, slot) { return sql.prepare("INSERT OR IGNORE INTO order_keys(order_id,slot,state) VALUES(?,?,'issuing')").run(id,slot).changes===1; },
     saveKey(id, slot, issued, sealed) { sql.prepare("UPDATE order_keys SET state='ready',license_id=?,sealed_key=? WHERE order_id=? AND slot=?").run(issued.id,sealed,id,slot); },
