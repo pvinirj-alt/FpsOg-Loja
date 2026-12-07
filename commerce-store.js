@@ -17,7 +17,16 @@ function createStore(sql) {
     PRIMARY KEY(order_id, slot));`);
   sql.prepare('INSERT OR IGNORE INTO coupons(code,percent,min_cents,max_uses,expires_at) VALUES(?,10,0,2147483647,0)').run('FPSOG10');
   if (!sql.prepare('PRAGMA table_info(carts)').all().some(c=>c.name==='reminder_sent')) sql.exec('ALTER TABLE carts ADD COLUMN reminder_sent INTEGER NOT NULL DEFAULT 0');
-  const get = id => sql.prepare('SELECT o.*, c.quantity, c.coupon, c.discount_cents, c.reference, c.payment_id, c.copy_paste, c.state, c.notified FROM orders o JOIN carts c ON c.order_id=o.id WHERE o.id=?').get(id);
+  // Additive migration: preserve all existing orders.
+  const columns = new Set(sql.prepare('PRAGMA table_info(carts)').all().map(c=>c.name));
+  for (const [name, definition] of [
+    ['failure_count','INTEGER NOT NULL DEFAULT 0'],
+    ['next_check_at','INTEGER NOT NULL DEFAULT 0'],
+    ['cancel_requested','INTEGER NOT NULL DEFAULT 0'],
+    ['payment_note','TEXT'],
+    ['review_actor','TEXT']
+  ]) if (!columns.has(name)) sql.exec('ALTER TABLE carts ADD COLUMN '+name+' '+definition);
+  const get = id => sql.prepare('SELECT o.*, c.quantity, c.coupon, c.discount_cents, c.reference, c.payment_id, c.copy_paste, c.state, c.notified, c.updated_at AS payment_updated_at, c.failure_count, c.next_check_at, c.cancel_requested, c.payment_note, c.review_actor FROM orders o JOIN carts c ON c.order_id=o.id WHERE o.id=?').get(id);
   function transaction(fn) {
     sql.exec('BEGIN IMMEDIATE');
     try { const out = fn(); sql.exec('COMMIT'); return out; }
@@ -28,7 +37,7 @@ function createStore(sql) {
     let discount = 0;
     if (o.coupon) {
       const c = sql.prepare('SELECT * FROM coupons WHERE code=?').get(o.coupon);
-      if (!c || !c.active || (c.expires_at > 0 && c.expires_at <= now)) throw Error('Cupom inválido, desativado ou vencido. Remova o cupom para continuar.');
+      if (!c || !c.active || (c.expires_at > 0 && c.expires_at <= now)) throw Error('Cupom inválido, desativado ou vencido. Use Aplicar cupom para trocar o código ou limpar o campo.');
       if (subtotal < c.min_cents) throw Error('O pedido não atingiu o valor mínimo do cupom.');
       const used = sql.prepare(`SELECT count(*) AS n FROM carts c JOIN orders o ON o.id=c.order_id WHERE c.coupon=? AND c.reference IS NOT NULL AND o.status NOT IN ('cancelled','expired') AND o.id<>?`).get(c.code, o.id).n;
       if (used >= c.max_uses) throw Error('O limite de usos deste cupom foi atingido.');
@@ -44,7 +53,7 @@ function createStore(sql) {
   }
   return {
     get,
-    reminders(now, delay) { return sql.prepare("SELECT o.id FROM orders o JOIN carts c ON o.id=c.order_id WHERE o.status='pending' AND c.state IN ('cart','pending','manual') AND c.reminder_sent=0 AND o.created_at<=? AND o.channel_id IS NOT NULL").all(now-delay).map(o=>get(o.id)); },
+    reminders(now, delay) { return sql.prepare("SELECT o.id FROM orders o JOIN carts c ON o.id=c.order_id WHERE o.status='pending' AND c.state IN ('cart','pending','manual') AND c.reminder_sent=0 AND o.created_at<=? AND o.channel_id IS NOT NULL AND o.channel_deleted=0 AND c.cancel_requested=0 AND c.failure_count=0").all(now-delay).map(o=>get(o.id)); },
     claimReminder(id) { return sql.prepare('UPDATE carts SET reminder_sent=1 WHERE order_id=? AND reminder_sent=0').run(id).changes===1; },
     create(id) { sql.prepare('INSERT INTO carts(order_id) VALUES(?)').run(id); return get(id); },
     edit(id, patch, now) {
@@ -68,6 +77,28 @@ function createStore(sql) {
     payment(id, p) {
       if (!p || typeof p.paymentId !== 'string' || !p.paymentId || (!['paid','failed','expired'].includes(p.status) && (typeof p.copyPaste !== 'string' || !p.copyPaste.length))) throw Error('Resposta Pix incompleta. A cobrança será consultada pela referência original.');
       sql.prepare("UPDATE carts SET payment_id=?, copy_paste=?, state='pending' WHERE order_id=? AND state='creating'").run(p.paymentId, p.copyPaste || null, id);
+    },
+    // Persist retries across restarts. Review does not mean unpaid.
+    paymentFailure(id, count, nextAt, pause, note) {
+      return sql.prepare("UPDATE carts SET failure_count=?, next_check_at=?, state=CASE WHEN ? THEN 'payment_review' ELSE state END, payment_note=? WHERE order_id=? AND state IN ('creating','pending')").run(count,nextAt,pause?1:0,note,id).changes===1;
+    },
+    clearFailures(id) { sql.prepare('UPDATE carts SET failure_count=0,next_check_at=0,payment_note=NULL WHERE order_id=?').run(id); },
+    requestCancel(id) {
+      return sql.prepare("UPDATE carts SET cancel_requested=1,next_check_at=0 WHERE order_id=? AND state IN ('creating','pending','payment_review')").run(id).changes===1;
+    },
+    resumePayment(id, actor, now) {
+      return sql.prepare("UPDATE carts SET state=CASE WHEN payment_id IS NULL THEN 'creating' ELSE 'pending' END,failure_count=0,next_check_at=0,updated_at=?,review_actor=? WHERE order_id=? AND state='payment_review'").run(now,actor,id).changes===1;
+    },
+    finishUnpaid(id, state, now, deleteAt, note, actor=null) {
+      return transaction(()=>{
+        const o=get(id);
+        if(!o || o.status!=='pending' || !['cart','creating','pending','payment_review','manual'].includes(o.state)) return false;
+        if(!['cancelled','expired','failed'].includes(state)) throw Error('Estado final inválido.');
+        const result=sql.prepare("UPDATE orders SET status=?,finished_at=?,delete_at=? WHERE id=? AND status='pending'").run(state==='failed'?'expired':state,now,deleteAt,id);
+        if(result.changes!==1) return false;
+        sql.prepare('UPDATE carts SET state=?,updated_at=?,next_check_at=0,payment_note=?,review_actor=COALESCE(?,review_actor) WHERE order_id=?').run(state,now,note,actor,id);
+        return true;
+      });
     },
     state(id, state, now) { sql.prepare('UPDATE carts SET state=?, updated_at=? WHERE order_id=?').run(state, now, id); },
     paid(id, now) { sql.prepare("UPDATE carts SET state='paid', updated_at=? WHERE order_id=? AND state IN ('pending','creating','manual')").run(now, id); },

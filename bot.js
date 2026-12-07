@@ -290,12 +290,16 @@ function createBot({ client, cfg, db, license }) {
       return resetPanel();
     }
 
-    const existing = db.getOpenOrderByUser(interaction.user.id);
+    let existing = db.getOpenOrderByUser(interaction.user.id);
+    if(existing) {
+      await checkOrderChannel(existing);
+      existing=db.getOpenOrderByUser(interaction.user.id);
+    }
 
     if (existing) {
-      const where = existing.channel_id
+      const where = existing.channel_id && !existing.channel_deleted
         ? `<#${existing.channel_id}>`
-        : `o pedido #${existing.id}`;
+        : `pedido #${existing.id} (canal indisponível; procure a equipe para conferir a cobrança)`;
 
       await interaction.editReply(
         `Você já tem um pedido em andamento: ${where}. Conclua ou cancele antes de abrir outro.`
@@ -380,7 +384,7 @@ function createBot({ client, cfg, db, license }) {
     } catch (err) {
       console.error(`Falha ao criar o pedido #${orderId}:`, err);
 
-      db.cancel(orderId, 'cancelled', nowSec(), nowSec());
+      shop.store.finishUnpaid(orderId,'cancelled',nowSec(),nowSec(),'Falha ao criar canal');
 
       await channel?.delete('Falha ao criar pedido').catch(() => {});
 
@@ -691,6 +695,7 @@ function createBot({ client, cfg, db, license }) {
       const handlers = {
         cupom: shop.couponCommand,
         entrega: shop.deliveryCommand,
+        pagamento: shop.paymentCommand,
         painel: cmdPainel,
         pedidos: cmdPedidos,
         gerar: cmdGerar,
@@ -735,6 +740,25 @@ function createBot({ client, cfg, db, license }) {
 
   // ───────────── MANUTENÇÃO ─────────────
 
+  // A Discord 10003 is definitive; a timeout/403 is not proof of deletion.
+  async function checkOrderChannel(order) {
+    if(order.channel_deleted) return;
+    if(!order.channel_id) {
+      if(nowSec()-order.created_at>=120) await shop.channelMissing(order);
+      return;
+    }
+    try {
+      const channel=await client.channels.fetch(order.channel_id,{force:true});
+      if(!channel) await shop.channelMissing(order);
+    } catch(err) {
+      if(Number(err.code)===10003) await shop.channelMissing(order);
+      else console.warn('Não foi possível conferir canal do pedido #'+order.id);
+    }
+  }
+  async function onChannelDelete(channel) {
+    const order=db.getOrderByChannel(channel.id);
+    if(order && !order.channel_deleted) await shop.channelMissing(order);
+  }
   let sweeping = false;
 
   async function sweep() {
@@ -744,18 +768,16 @@ function createBot({ client, cfg, db, license }) {
 
     try {
       const now = nowSec();
+      for(const order of db.openOrders()) await checkOrderChannel(order);
       await shop.sweep();
 
       for (const order of db.expirablePending(
         now - cfg.orderTtlMinutes * 60
       )) {
         if (shop.protected(order.id)) continue;
-        if (!db.cancel(
-          order.id,
-          'expired',
-          now,
-          now + EXPIRED_DELETE_SEC
-        )) continue;
+        const cart=shop.store.get(order.id);
+        const ended=cart?shop.store.finishUnpaid(order.id,'expired',now,now+EXPIRED_DELETE_SEC,'Prazo do carrinho encerrado'):db.cancel(order.id,'expired',now,now+EXPIRED_DELETE_SEC);
+        if(!ended) continue;
 
         const channel = await fetchChannel(order.channel_id);
 
@@ -784,19 +806,14 @@ function createBot({ client, cfg, db, license }) {
       }
 
       for (const order of db.dueForDeletion(now)) {
-        const channel = await fetchChannel(order.channel_id);
-
         try {
-          await channel?.delete(
-            `Pedido #${order.id} finalizado`
-          );
-        } catch (err) {
-          console.warn(
-            `Não consegui apagar o canal do pedido #${order.id}: ${err.message}`
-          );
+          const channel=await client.channels.fetch(order.channel_id,{force:true});
+          if(channel) await channel.delete('Pedido #'+order.id+' finalizado');
+          db.markChannelDeleted(order.id);
+        } catch(err) {
+          if(Number(err.code)===10003) db.markChannelDeleted(order.id);
+          else console.warn('Não consegui apagar canal do pedido #'+order.id+'; nova tentativa na próxima manutenção.');
         }
-
-        db.markChannelDeleted(order.id);
       }
     } catch (err) {
       console.error('Erro na manutenção periódica:', err);
@@ -807,6 +824,7 @@ function createBot({ client, cfg, db, license }) {
 
   return {
     handleInteraction,
+    onChannelDelete,
     sweep,
     panelPayload,
     deliverToBuyer,

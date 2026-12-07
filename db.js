@@ -46,6 +46,8 @@ function openDb(file) {
     ),
     get: db.prepare('SELECT * FROM orders WHERE id=?'),
     openByUser: db.prepare("SELECT * FROM orders WHERE user_id=? AND status IN ('pending','delivering')"),
+    byChannel: db.prepare('SELECT * FROM orders WHERE channel_id=?'),
+    openOrders: db.prepare("SELECT * FROM orders WHERE status='pending' AND channel_deleted=0"),
     setChannel: db.prepare('UPDATE orders SET channel_id=?, message_id=? WHERE id=?'),
     claim: db.prepare("UPDATE orders SET status='delivering' WHERE id=? AND status='pending'"),
     release: db.prepare("UPDATE orders SET status='pending' WHERE id=? AND status='delivering'"),
@@ -82,6 +84,8 @@ function openDb(file) {
     },
     getOrder: (id) => st.get.get(id) || null,
     getOpenOrderByUser: (userId) => st.openByUser.get(userId) || null,
+    getOrderByChannel: (id) => st.byChannel.get(id) || null,
+    openOrders: () => st.openOrders.all(),
     setChannel: (id, channelId, messageId) => st.setChannel.run(channelId, messageId, id),
 
     /** pending -> delivering. Só UM chamador consegue (retorna true). */

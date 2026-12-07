@@ -14,14 +14,17 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
   const gateway=suppliedGateway===undefined ? createZpay(cfg.zpay || {}) : suppliedGateway;
   let vault=suppliedVault;
   const getVault=()=>vault || (vault=createVault(cfg.dbFile));
-  const busy=new Set(), nextCheck=new Map(), failures=new Map();
+  const busy=new Set(), nextCheck=new Map();
+  const retrySeconds=[15,30,60,120,300];
+  const reviewAfter=600;
   const button=(id,action,label,style=ButtonStyle.Secondary)=>new ButtonBuilder()
     .setCustomId(`shop:${action}:${id}`).setLabel(label).setStyle(style);
   const row=(...buttons)=>new ActionRowBuilder().addComponents(...buttons);
   function payload(o) {
     const plan=getPlan(o.plan), cart=o.state==='cart';
-    const embed=new EmbedBuilder().setColor(0x39d98a)
-      .setTitle(`${cart?'Revisão do pedido':'Pagamento'} • #${o.id}`)
+    const color=o.state==='payment_review'||o.cancel_requested?0xf0b232:['failed','expired','cancelled'].includes(o.state)?0xda373c:o.state==='paid'||o.state==='delivered'?0x248046:0xffffff;
+    const embed=new EmbedBuilder().setColor(color)
+      .setTitle(`${cart?'Resumo do pedido':'Pagamento'} • #${o.id}`)
       .setDescription(`**${cfg.productName} — ${plan.label}**\n${o.quantity} key(s) • ${formatBRL(plan.priceCents)} por unidade\nDuração de cada key: ${plan.duration}`)
       .addFields({name:'Subtotal',value:formatBRL(plan.priceCents*o.quantity),inline:true},
         {name:'Desconto',value:o.coupon?`${o.coupon} • −${formatBRL(o.discount_cents)}`:'Sem cupom',inline:true},
@@ -29,20 +32,22 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       .setFooter({text:'FPS OG • Cada key tem sua própria ativação.'});
     const components=[];
     if(cart) {
-      embed.addFields({name:'Que tal levar mais uma key?',value:'Adicione outra key do mesmo plano para usar depois ou presentear alguém. O total é atualizado antes de pagar.'},
-        {name:'Próximo passo',value:`Revise a quantidade e aplique seu cupom antes de gerar o Pix.\nCarrinho válido até <t:${Math.floor(o.created_at+cfg.orderTtlMinutes*60)}:t>.`});
+      embed.addFields({name:'Pagamento',value:`Confira o total antes de gerar o Pix.\nCarrinho expira <t:${Math.floor(o.created_at+cfg.orderTtlMinutes*60)}:R>.`});
       if(cfg.panelImageUrl) embed.setImage(cfg.panelImageUrl);
-      components.push(row(button(o.id,'checkout','Ir para o pagamento',ButtonStyle.Success),button(o.id,'quantity','Editar quantidade'),button(o.id,'more','+ Mais uma key').setDisabled(o.quantity>=5)));
-      components.push(row(button(o.id,'coupon','Usar cupom'),button(o.id,'remove','Remover cupom').setDisabled(!o.coupon),button(o.id,'cancel','Cancelar',ButtonStyle.Danger)));
+      components.push(row(button(o.id,'checkout','Pagar via Pix',ButtonStyle.Success),button(o.id,'quantity','Editar quantidade'),button(o.id,'more','+ Mais uma key').setDisabled(o.quantity>=5)));
+      components.push(row(button(o.id,'coupon','Aplicar cupom'),button(o.id,'cancel','Cancelar',ButtonStyle.Danger)));
     } else if(o.state==='manual') {
       embed.addFields({name:'Pix manual',value:`Pague ${formatBRL(o.price_cents)} e envie o comprovante neste canal.\nFavorecido: ${cfg.pix.name || 'Consulte a equipe'}\nChave: ${cfg.pix.key}`});
       components.push(row(button(o.id,'approve','Aprovar pagamento (equipe)',ButtonStyle.Success)));
     } else if(o.state==='pending') {
-      embed.addFields({name:'Pix gerado',value:'Use o botão abaixo para copiar o código ou ver o QR Code. A confirmação é automática; não precisa enviar comprovante.'});
-      components.push(row(button(o.id,'pix','Pix Copia e Cola',ButtonStyle.Success),button(o.id,'check','Verificar pagamento')));
+      embed.addFields({name:o.cancel_requested?'Cancelamento solicitado':'Pix gerado',value:o.cancel_requested?'Aguardando a confirmação ou expiração da cobrança. Não efetue outro pagamento.':'Use o botão abaixo para copiar o código ou ver o QR Code. A confirmação é automática.'});
+      components.push(o.cancel_requested?row(button(o.id,'check','Verificar pagamento')):row(button(o.id,'pix','Pix Copia e Cola',ButtonStyle.Success),button(o.id,'check','Verificar pagamento'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
     } else if(o.state==='creating') {
-      embed.addFields({name:'Consultando a cobrança',value:'Estamos aguardando a ZPay. Não faça outro pagamento. A mesma cobrança será recuperada automaticamente; se demorar, chame a equipe.'});
-      components.push(row(button(o.id,'check','Verificar novamente')));
+      embed.addFields({name:o.cancel_requested?'Cancelamento solicitado':o.failure_count?'Instabilidade no pagamento':'Consultando a cobrança',value:o.cancel_requested?'Vamos consultar a cobrança original antes de encerrar. Não faça outro pagamento.':o.failure_count?'A ZPay não respondeu. O bot tentará recuperar a cobrança original. Não pague novamente.':'Estamos consultando a ZPay. Não faça outro pagamento.'});
+      components.push(o.cancel_requested?row(button(o.id,'check','Verificar novamente')):row(button(o.id,'check','Verificar novamente'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
+    } else if(o.state==='payment_review') {
+      embed.addFields({name:'Pagamento em conferência',value:'Não foi possível confirmar a situação com a ZPay. Não faça outro pagamento. A equipe precisa conferir o pedido antes de liberá-lo.'});
+      if(!o.cancel_requested) components.push(row(button(o.id,'cancel','Solicitar cancelamento',ButtonStyle.Danger)));
     } else if(o.state==='paid') {
       embed.addFields({name:'Pagamento confirmado',value:'Preparando suas keys. Se houver atraso, chame a equipe neste canal.'});
     } else {
@@ -57,6 +62,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
   }
   async function refresh(id) {
     const o=store.get(id);
+    if(!o || !o.channel_id || o.channel_deleted || !o.message_id) return;
     try { const c=await client.channels.fetch(o.channel_id), m=await c.messages.fetch(o.message_id); await m.edit(payload(o)); }
     catch { /* O monitor continua mesmo se a mensagem do carrinho foi removida. */ }
   }
@@ -85,21 +91,21 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
   }
   async function processOrder(id, initial=false) {
     if(busy.has(id)) return;
-    if(!initial && (nextCheck.get(id)||0)>Date.now()) return;
+    const before=store.get(id);
+    if(!before || before.state==='payment_review') return;
+    if(!initial && ((nextCheck.get(id)||0)>Date.now() || before.next_check_at>nowSec())) return;
     busy.add(id); nextCheck.set(id,Date.now()+30000);
     try {
       let o=store.get(id);
       if(o.state==='delivered'&&!o.notified) { await notify(o); return; }
       if(gateway && o.state==='creating') {
+        if(!initial && nowSec()-(o.payment_updated_at||o.created_at)>=reviewAfter) throw Object.assign(Error('Prazo de recuperação atingido'),{pause:true});
         let p;
-        if(initial) p=await gateway.create(o);
+        if(initial && !o.cancel_requested) p=await gateway.create(o);
         else {
-          try { p=await gateway.get(o.reference); }
-          catch(e) {
-            if(e.status!==404 || nowSec()-o.updated_at<60) throw e;
-            // Only a confirmed not-found allows replay with the SAME persistent reference.
-            p=await gateway.create(o);
-          }
+          // A missing lookup alone does not establish that no payment was created.
+          // Never replay POST automatically after an ambiguous response.
+          p=await gateway.get(o.reference);
         }
         store.payment(id,p); o=store.get(id); await refresh(id);
       }
@@ -107,7 +113,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
         const p=await gateway.get(o.payment_id);
         if(verifyPaid(p,o)) { store.paid(id,nowSec()); o=store.get(id); await refresh(id); }
         else if(['failed','expired'].includes(p.status)) {
-          store.state(id,p.status,nowSec()); db.cancel(id,'expired',nowSec(),nowSec()+600);
+          store.finishUnpaid(id,p.status,nowSec(),nowSec()+10,'ZPay confirmou '+p.status);
           await refresh(id); return;
         }
       }
@@ -122,11 +128,21 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
           throw e;
         }
       }
-      failures.delete(id);
+      store.clearFailures(id);
     } catch(e) {
-      const count=(failures.get(id)||0)+1; failures.set(id,count);
-      nextCheck.set(id,Date.now()+Math.min(300000,30000*2**Math.min(count,4)));
-      console.warn(`Pedido #${id}: ${e.message}`);
+      const current=store.get(id);
+      const count=(current?.failure_count||0)+1;
+      const pause=Boolean(e.pause || [401,403].includes(e.status) || count>retrySeconds.length);
+      const wait=retrySeconds[Math.min(count-1,retrySeconds.length-1)];
+      nextCheck.set(id,Date.now()+wait*1000);
+      if(current && ['creating','pending'].includes(current.state)) {
+        // Persist only sanitized errors, never credentials or raw gateway bodies.
+        const note=e.status?'ZPay HTTP '+e.status:e.pause?'Conferência necessária':'Falha de comunicação ou resposta inválida';
+        store.paymentFailure(id,count,nowSec()+wait,pause,note);
+        await refresh(id);
+        if(pause) await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle('Pagamento precisa de conferência').setDescription('Pedido #'+id+' • '+note+' • use /pagamento consultar ou retomar.'));
+      }
+      console.warn('Pedido #'+id+': '+(e.status?'ZPay HTTP '+e.status:current && ['creating','pending'].includes(current.state)?'Falha de comunicação ou resposta inválida':e.message));
     } finally { busy.delete(id); }
   }
   async function handle(i) {
@@ -139,17 +155,18 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
     if(o.state==='cart' && nowSec()>=o.created_at+cfg.orderTtlMinutes*60) return reply('Carrinho expirado. Aguarde o fechamento e abra outro pedido.');
     if(['quantity','coupon'].includes(action)) {
       if(o.state!=='cart') return reply('O pagamento já foi iniciado; o carrinho está fechado para edição.');
-      const input=new TextInputBuilder().setCustomId('value').setStyle(TextInputStyle.Short).setRequired(true)
+      const input=new TextInputBuilder().setCustomId('value').setStyle(TextInputStyle.Short).setRequired(action==='quantity')
         .setLabel(action==='quantity'?'Quantidade de keys (1 a 5)':'Código do cupom')
         .setMaxLength(action==='quantity'?1:24);
       if(action==='quantity') input.setValue(String(o.quantity));
+      if(action==='coupon') { input.setPlaceholder('Deixe vazio para retirar o cupom'); if(o.coupon) input.setValue(o.coupon); }
       return i.showModal(new ModalBuilder().setCustomId(`shop:${action}-submit:${id}`)
         .setTitle(action==='quantity'?'Editar quantidade':'Aplicar cupom').addComponents(row(input)));
     }
     await i.deferReply({flags:MessageFlags.Ephemeral});
     try {
       if(action==='pix') {
-        if(!o.copy_paste || o.state!=='pending') throw Error('Não há Pix pendente neste pedido.');
+        if(!o.copy_paste || o.state!=='pending' || o.cancel_requested) throw Error('Não há Pix pendente neste pedido.');
         const qr=await QRCode.toBuffer(o.copy_paste,{width:400,margin:2});
         return i.editReply({content:o.copy_paste,files:[new AttachmentBuilder(qr,{name:'pix.png'})]});
       }
@@ -162,8 +179,10 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       else if(action==='coupon-submit') store.edit(id,{coupon:i.fields.getTextInputValue('value').trim().toUpperCase()},nowSec());
       else if(action==='remove') store.edit(id,{coupon:null},nowSec());
       else if(action==='cancel') {
-        if(o.state!=='cart') throw Error('O Pix já foi iniciado. Aguarde a confirmação ou a expiração; cancelar o canal não cancela a cobrança.');
-        db.cancel(id,'cancelled',nowSec(),nowSec()+5); store.state(id,'cancelled',nowSec());
+        if(o.state==='cart') {
+          if(!store.finishUnpaid(id,'cancelled',nowSec(),nowSec()+10,'Cancelado pelo cliente')) throw Error('O estado do pedido mudou. Atualize o canal.');
+        } else if(!store.requestCancel(id)) throw Error('O pagamento não pode ser cancelado neste estado. Procure a equipe.');
+        else if(o.state==='payment_review') await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle('Cancelamento solicitado').setDescription('Pedido #'+id+' aguarda conferência financeira.'));
       }
       else if(action==='checkout') {
         if(!gateway&&!cfg.pix.key) throw Error('Pagamento indisponível. Chame a equipe para configurar a ZPay.');
@@ -177,7 +196,8 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       else if(action==='check') await processOrder(id);
       await refresh(id);
       const state=store.get(id).state;
-      const message=state==='pending'?'Pix pronto! Use “Pix Copia e Cola” no pedido.':state==='creating'?'Aguardando a ZPay; vamos recuperar a mesma cobrança.':state==='delivered'?'Compra confirmada! Confira suas keys.':state==='review'?'Pagamento recebido. A equipe precisa conferir a entrega.':'Pedido atualizado. Confira o resumo no canal.';
+      const latest=store.get(id);
+      const message=latest.cancel_requested && ['creating','pending','payment_review'].includes(state)?'Cancelamento solicitado. A cobrança precisa ser conferida antes do fechamento.':state==='payment_review'?'Pagamento em conferência. Não faça outro pagamento.':state==='pending'?'Pix pronto! Use “Pix Copia e Cola” no pedido.':state==='creating'?'Aguardando a ZPay; vamos recuperar a mesma cobrança.':state==='delivered'?'Compra confirmada! Confira suas keys.':state==='review'?'Pagamento recebido. A equipe precisa conferir a entrega.':'Pedido atualizado. Confira o resumo no canal.';
       return i.editReply({content:message,allowedMentions:{parse:[]}});
     } catch(e) { return i.editReply({content:e.message,allowedMentions:{parse:[]}}); }
   }
@@ -215,7 +235,42 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
     await processOrder(id,true);
     return i.editReply('Licença registrada e entrega retomada. Use /entrega consultar para conferir.');
   }
-  return {store,payload,handle,couponCommand,deliveryCommand,processOrder,
+  async function channelMissing(order) {
+    if(!order) return;
+    db.markChannelDeleted(order.id);
+    const o=store.get(order.id);
+    if(!o || o.status!=='pending') return;
+    if(o.state==='cart') store.finishUnpaid(o.id,'cancelled',nowSec(),nowSec(),'Canal excluído antes da cobrança');
+    else if(['creating','pending','payment_review'].includes(o.state)) {
+      store.requestCancel(o.id);
+      await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle('Canal de pedido excluído').setDescription('Pedido #'+o.id+' ainda precisa de conferência financeira. A exclusão do canal não cancela o Pix.'));
+    }
+  }
+  async function paymentCommand(i) {
+    if(!isStaff(i.member)) return i.reply({content:'Comando exclusivo da equipe.',flags:MessageFlags.Ephemeral});
+    const id=i.options.getInteger('pedido',true), sub=i.options.getSubcommand(), o=store.get(id);
+    const reply=content=>i.reply({content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}});
+    if(!o) return reply('Pedido não encontrado.');
+    if(sub==='consultar') return reply('Pedido #'+id+' • '+o.state+'\nReferência: '+(o.reference||'—')+'\nID ZPay: '+(o.payment_id||'—')+'\nFalhas: '+o.failure_count+' • '+(o.payment_note||'Sem alerta')+'\nCancelamento solicitado: '+(o.cancel_requested?'sim':'não'));
+    if(busy.has(id)) return reply('Consulta em andamento. Tente novamente.');
+    if(sub==='retomar') {
+      if(!gateway || o.status!=='pending' || !store.resumePayment(id,i.user.id,nowSec())) return reply('Só pagamentos em conferência podem ser retomados.');
+      // Retomar consulta a operação original; nunca cria uma nova referência.
+      nextCheck.delete(id);
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      await processOrder(id); await refresh(id);
+      return i.editReply('Pedido #'+id+' • '+store.get(id).state);
+    }
+    if(sub==='encerrar') {
+      if(o.state!=='payment_review' || o.payment_id || !i.options.getBoolean('confirmado',true)) return reply('Somente cobrança sem ID, em conferência, após verificar no painel que não existe Pix. Se houver ID, retome a consulta.');
+      if(!store.finishUnpaid(id,'cancelled',nowSec(),nowSec()+10,'Equipe confirmou ausência de cobrança no painel',i.user.id)) return reply('O estado do pedido mudou.');
+      await refresh(id);
+      await sendLog(new EmbedBuilder().setTitle('Pedido encerrado após conferência').setDescription('Pedido #'+id+' • equipe '+i.user.id));
+      return reply('Pedido encerrado. O histórico foi preservado.');
+    }
+    return reply('Ação inválida.');
+  }
+  return {store,payload,handle,couponCommand,deliveryCommand,processOrder,paymentCommand,channelMissing,
     async sweep() {
       for(const o of store.active()) await processOrder(o.id);
       for(const o of store.reminders(nowSec(),(cfg.reminderMinutes||5)*60)) {
@@ -231,7 +286,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
         try {
           const user=await client.users.fetch(o.user_id);
           const latest=store.get(o.id);
-          if(latest.status!=='pending' || latest.state!==o.state) continue;
+          if(latest.status!=='pending' || latest.state!==o.state || latest.channel_deleted || latest.cancel_requested) continue;
           await user.send({embeds:[new EmbedBuilder().setColor(0xf4c542).setTitle('🛍️ Lembrete de pedido')
             .setDescription(`Você ainda não finalizou sua compra na **${cfg.productName}**.\nSeu pedido #${o.id} tem ${o.quantity} key(s), no total de **${formatBRL(o.price_cents)}**.\nClique abaixo para voltar ao carrinho. Se acabou de pagar, aguarde a confirmação.`)],
             components:[row(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Voltar ao carrinho')
@@ -239,7 +294,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
         } catch { console.warn(`Lembrete #${o.id}: privado indisponível; não será reenviado.`); }
       }
     },
-    protected(id) { const o=store.get(id); return o && !['cart','manual'].includes(o.state); },
+    protected(id) { const o=store.get(id); return o && (!['cart','manual'].includes(o.state) || (o.state==='manual' && o.channel_deleted)); },
   };
 }
 module.exports={createShop};
