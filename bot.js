@@ -527,7 +527,8 @@ function createBot({ client, cfg, db, license }) {
         {name:'Cliente',value:'<@'+result.order.user_id+'>',inline:true},
         {name:'Plano',value:fmtPlan(result.order),inline:true},
         {name:'Valor',value:formatBRL(result.order.price_cents),inline:true},
-        {name:'Aprovado por',value:'<@'+interaction.user.id+'>',inline:true})
+        {name:'Aprovado por',value:'<@'+interaction.user.id+'>',inline:true},
+        {name:'ID da licença',value:result.licenseId != null ? String(result.licenseId) : 'Não identificado',inline:true})
       .setTimestamp(), '1577164393949696140');
     await deliverToBuyer({
       order: result.order,
