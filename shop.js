@@ -181,7 +181,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
         await refresh(id);
         if(pause) await sendLog(new EmbedBuilder().setColor(0xf0b232).setTitle(emoji.text('warning_yellow','Pagamento precisa de conferência')).setDescription('Pedido #'+id+' • '+note+' • use /pagamento consultar ou retomar.'));
       }
-      console.warn('Pedido #'+id+': '+(e.status?'ZPay HTTP '+e.status:current && ['creating','pending'].includes(current.state)?'Falha de comunicação ou resposta inválida':e.message));
+      console.warn('Pedido #'+id+': '+(e.diagnostic || (e.status?'ZPay HTTP '+e.status:current && ['creating','pending'].includes(current.state)?'Falha de comunicação ou resposta inválida':e.message)));
     } finally { busy.delete(id); }
   }
   async function handle(i) {
