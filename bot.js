@@ -2,6 +2,7 @@
 'use strict';
 
 const path = require('node:path');
+const {ticketPermissions,ticketErrorMessage}=require('./ticket-permissions');
 const {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -329,13 +330,8 @@ function createBot({ client, cfg, db, license }) {
           .replace(/[^a-z0-9]/g, '')
           .slice(0, 20) || 'cliente';
 
-      const allow = [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-        PermissionFlagsBits.AttachFiles,
-        PermissionFlagsBits.EmbedLinks,
-      ];
+      const permissionOverwrites=await ticketPermissions({guild,buyerId:user.id,botId:client.user.id,staffRoleId:cfg.staffRoleId});
+      stage='criar_canal';
 
       channel = await guild.channels.create({
         name: `pedido-${orderId}-${slug}`,
@@ -343,35 +339,12 @@ function createBot({ client, cfg, db, license }) {
         parent: cfg.ticketCategoryId || undefined,
         topic:
           `Pedido #${orderId} • ${user.tag ?? user.username} • ${plan.label}`,
-        permissionOverwrites: [
-          {
-            id: guild.roles.everyone.id,
-            deny: [PermissionFlagsBits.ViewChannel],
-          },
-          {
-            id: user.id,
-            allow,
-          },
-          {
-            id: cfg.staffRoleId,
-            allow: [
-              ...allow,
-              PermissionFlagsBits.ManageMessages,
-            ],
-          },
-          {
-            id: client.user.id,
-            allow: [
-              ...allow,
-              PermissionFlagsBits.ManageChannels,
-              PermissionFlagsBits.ManageMessages,
-            ],
-          },
-        ],
+        permissionOverwrites,
       });
 
       const order = db.getOrder(orderId);
 
+      stage='enviar_mensagem';
       const message = await channel.send({
         content: `<@${user.id}>`,
         ...orderPayload(order, plan),
@@ -384,14 +357,14 @@ function createBot({ client, cfg, db, license }) {
       );
 
     } catch (err) {
-      console.error(`Falha ao criar o pedido #${orderId}:`, err);
+      console.error(`Falha ao criar o pedido #${orderId} (${stage}):`, err);
 
       shop.store.finishUnpaid(orderId,'cancelled',nowSec(),nowSec(),'Falha ao criar canal');
 
       await channel?.delete('Falha ao criar pedido').catch(() => {});
 
       await interaction.editReply(
-        'Não consegui criar o canal do pedido. Avise a equipe (o bot precisa da permissão **Gerenciar Canais**).'
+        ticketErrorMessage(err,stage)
       );
     }
 
