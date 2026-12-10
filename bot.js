@@ -322,6 +322,7 @@ function createBot({ client, cfg, db, license }) {
     shop.store.create(orderId);
 
     let channel;
+    let stage='validar_permissoes';
 
     try {
       const slug =
