@@ -10,6 +10,12 @@ const db = openDb(cfg.dbFile);
 const license = createLicense(cfg.license);
 const client = new Client({ intents: [GatewayIntentBits.Guilds] }); // sem intents privilegiadas
 const bot = createBot({ client, cfg, db, license });
+const {createWebhookServer}=require('./zpay-webhook');
+const webhookServer=createWebhookServer({secret:cfg.zpay.webhookSecret,receive:bot.receiveWebhook,
+  ready:()=>client.isReady() && (!cfg.zpay.clientId || cfg.zpay.webhookSecret.length>=16)});
+webhookServer.on('error',()=>{console.error('Não foi possível iniciar o servidor do webhook. Confira PORT.');process.exit(1);});
+webhookServer.listen(cfg.port,'0.0.0.0',()=>console.log('Webhook ZPay: POST /webhooks/zpay na porta '+cfg.port));
+if(cfg.zpay.clientId && cfg.zpay.webhookSecret.length<16) console.warn('Configure ZPAY_WEBHOOK_SECRET para habilitar novas cobranças. Consulta Pix desativada.');
 
 // Diagnóstico: mostra só o TAMANHO do token (nunca o valor).
 if (cfg.license.apiUrl) {

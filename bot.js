@@ -878,6 +878,7 @@ function createBot({ client, cfg, db, license }) {
   }
 
   return {
+    receiveWebhook: shop.receiveWebhook,
     handleInteraction,
     loadEmojis: emoji.load,
     onChannelDelete,

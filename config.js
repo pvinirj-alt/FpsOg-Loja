@@ -78,7 +78,9 @@ module.exports = {
   zpay: {
     clientId: optional('ZPAY_CLIENT_ID'),
     clientSecret: optional('ZPAY_CLIENT_SECRET'),
+    webhookSecret: optional('ZPAY_WEBHOOK_SECRET'),
   },
+  port: number('PORT', 3000),
   orderTtlMinutes: number('ORDER_TTL_MINUTES', 30),
   closeDelayMinutes: number('CLOSE_DELAY_MINUTES', 10),
   reminderMinutes: number('CART_REMINDER_MINUTES', 5),

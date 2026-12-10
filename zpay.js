@@ -55,11 +55,10 @@ function createZpay({clientId, clientSecret}, transport = fetch) {
   if (!clientId || !clientSecret) throw Error('Configure ZPAY_CLIENT_ID e ZPAY_CLIENT_SECRET juntos.');
   async function request(route, body) {
     const started=Date.now();
-    const operation=body?'criar_pix':'consultar_pix';
-    const method=body?'POST':'GET';
-    const endpoint=body?'/payments':'/payments/{id_ou_referencia}';
-    const sensitive=[clientId,clientSecret, ...(body ?
-      [body.payerName,body.description,body.idempotencyKey] : [decodeURIComponent(route.slice('/payments/'.length))])];
+    const operation='criar_pix';
+    const method='POST';
+    const endpoint='/payments';
+    const sensitive=[clientId,clientSecret,body.payerName,body.description,body.idempotencyKey];
     let response;
     const failure=(kind, extra={})=>{
       const info={operation,method,endpoint,kind,...(response?{status:response.status}:{}),durationMs:Date.now()-started,...extra};
@@ -101,7 +100,7 @@ function createZpay({clientId, clientSecret}, transport = fetch) {
   return {
     create: o => request('/payments', {amount:o.price_cents/100, payerName:o.user_tag,
       description:'Pedido '+o.id+' - '+o.quantity+' key(s) - '+o.plan,idempotencyKey:o.reference}),
-    get: id => request('/payments/'+encodeURIComponent(id)),
+    // Confirmation is exclusively via signed webhooks; no payment lookup endpoint.
   };
 }
 function verifyPaid(payment, order) {

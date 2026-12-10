@@ -7,10 +7,10 @@ Node.js 22.13+ / Discord.js / SQLite / Pix ZPay.
 - Carrinho privado com banner, resumo, subtotal, desconto e total.
 - De 1 a 5 keys do mesmo plano por pedido. Botão “+ Mais uma key” e edição de quantidade.
 - Cupom **FPSOG10**: **10%**, cadastrado automaticamente, sem vencimento ou limite comercial de usos. Não acumula com outro cupom. O total mínimo é R$ 2,00.
-- Pix com QR Code e Copia e Cola; consulta autenticada de pagamento a cada 30 segundos, com espera maior em falhas.
+- Pix com QR Code e Copia e Cola; confirmação por webhook assinado, sem consultar Pix. Veja [configuração obrigatória](WEBHOOK-SETUP.md).
 - Carrinho bloqueado depois de iniciar o pagamento. Uma referência persistente evita criar cobranças diferentes em caso de timeout.
 - Entrega de cada key no privado, com alternativa no ticket privado se a DM estiver fechada.
-- Lembrete privado após 5 minutos, uma única tentativa por pedido, com “Voltar ao carrinho”. Não é enviado para pedidos pagos, cancelados ou expirados. Se a ZPay não responder, o lembrete do Pix é adiado. Se o cliente acabou de pagar entre a consulta e a mensagem, pode haver uma pequena corrida; o texto explica para aguardar a confirmação.
+- Lembrete privado após 5 minutos, uma única tentativa por pedido, com “Voltar ao carrinho”. Usa o estado local e não é enviado para pedidos já confirmados, cancelados ou expirados. Se o webhook atrasar, o lembrete pode chegar depois do pagamento; o texto orienta aguardar a confirmação.
 - Cupons, carrinhos, referências Pix, histórico de lembretes e entregas sobrevivem ao reinício quando o banco está em volume persistente.
 - Pedidos antigos mantêm seu fluxo manual anterior. Sem credenciais ZPay, novos pedidos usam o Pix manual já configurado.
 
@@ -32,7 +32,7 @@ Node.js 22.13+ / Discord.js / SQLite / Pix ZPay.
 6. No Discord, envie `/painel` para publicar o painel atualizado. `/cupom listar` deve mostrar apenas `FPSOG10`, se não havia outros cupons neste banco.
 7. Confira em um servidor de testes o carrinho, quantidade, desconto, cancelamento e lembrete. Antes de abrir as vendas, valide uma cobrança ponta a ponta com suas credenciais e confira a entrega. Os testes incluídos usam simulações; nenhuma cobrança real foi feita durante o desenvolvimento.
 
-O fluxo usa consulta periódica à ZPay; não precisa configurar webhook ou domínio público no Railway. A conta ZPay precisa estar habilitada para gerar cobranças.
+O fluxo exige um domínio público no Railway e um webhook cadastrado na ZPay. Configure `ZPAY_WEBHOOK_SECRET` conforme [WEBHOOK-SETUP.md](WEBHOOK-SETUP.md) antes de abrir as vendas. Sem esse segredo, novas cobranças são bloqueadas. A conta ZPay precisa estar habilitada para gerar cobranças e enviar webhooks.
 
 ## Comandos da equipe
 

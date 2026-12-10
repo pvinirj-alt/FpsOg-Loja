@@ -21,6 +21,7 @@ function createStore(sql) {
   const columns = new Set(sql.prepare('PRAGMA table_info(carts)').all().map(c=>c.name));
   for (const [name, definition] of [
     ['failure_count','INTEGER NOT NULL DEFAULT 0'],
+    ['create_started','INTEGER NOT NULL DEFAULT 1'],
     ['next_check_at','INTEGER NOT NULL DEFAULT 0'],
     ['cancel_requested','INTEGER NOT NULL DEFAULT 0'],
     ['payment_note','TEXT'],
@@ -70,12 +71,15 @@ function createStore(sql) {
       return transaction(() => {
         const o = editable(id, now), p = price(o, now);
         sql.prepare('UPDATE orders SET price_cents=?, created_at=? WHERE id=?').run(p.total, now, id);
-        sql.prepare('UPDATE carts SET reference=?, state=?, discount_cents=?, updated_at=? WHERE order_id=?').run(randomUUID(), gateway ? 'creating' : 'manual', p.discount, now, id);
+        sql.prepare('UPDATE carts SET reference=?, state=?, discount_cents=?, updated_at=?, create_started=0 WHERE order_id=?').run(randomUUID(), gateway ? 'creating' : 'manual', p.discount, now, id);
         return get(id);
       });
     },
+    beginCreate(id) {
+      return sql.prepare("UPDATE carts SET create_started=1 WHERE order_id=? AND state='creating' AND create_started=0").run(id).changes===1;
+    },
     payment(id, p) {
-      if (!p || typeof p.paymentId !== 'string' || !p.paymentId || (!['paid','failed','expired'].includes(p.status) && (typeof p.copyPaste !== 'string' || !p.copyPaste.length))) throw Error('Resposta Pix incompleta. A cobrança será consultada pela referência original.');
+      if (!p || typeof p.paymentId !== 'string' || !p.paymentId || (!['paid','failed','expired'].includes(p.status) && (typeof p.copyPaste !== 'string' || !p.copyPaste.length))) throw Error('Resposta Pix incompleta. Aguardando webhook ou conferência da equipe.');
       sql.prepare("UPDATE carts SET payment_id=?, copy_paste=?, state='pending' WHERE order_id=? AND state='creating'").run(p.paymentId, p.copyPaste || null, id);
     },
     // Persist retries across restarts. Review does not mean unpaid.

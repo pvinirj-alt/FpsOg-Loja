@@ -14,8 +14,8 @@ const definitions = [
     .addSubcommand(s=>s.setName('consultar').setDescription('Consultar situação de uma licença pelo ID')
       .addIntegerOption(o=>o.setName('licenca').setDescription('ID da licença').setRequired(true).setMinValue(1))),
   new SlashCommandBuilder().setName('pagamento').setDescription('Conferir cobranças com falha').setDefaultMemberPermissions(staffOnly)
-    .addSubcommand(s=>s.setName('consultar').setDescription('Ver estado e referência da cobrança').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
-    .addSubcommand(s=>s.setName('retomar').setDescription('Retomar consulta da cobrança original').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
+    .addSubcommand(s=>s.setName('consultar').setDescription('Ver estado local e referência da cobrança').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
+    .addSubcommand(s=>s.setName('retomar').setDescription('Retomar espera da confirmação via webhook').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)))
     .addSubcommand(s=>s.setName('encerrar').setDescription('Encerrar somente após conferir ausência de cobrança no painel').addIntegerOption(o=>o.setName('pedido').setDescription('Número do pedido').setRequired(true).setMinValue(1)).addBooleanOption(o=>o.setName('confirmado').setDescription('Confirmei no painel que não existe cobrança').setRequired(true))),
   new SlashCommandBuilder().setName('cupom').setDescription('Gerenciar cupons da loja').setDefaultMemberPermissions(staffOnly)
     .addSubcommand(s=>s.setName('listar').setDescription('Ver cupons cadastrados'))

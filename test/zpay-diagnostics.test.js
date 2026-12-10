@@ -12,9 +12,10 @@ test('503 creation logs operation, timing, safe message and request identifiers'
   assert.equal(error.status,503);assert.equal(data.operation,'criar_pix');assert.equal(data.method,'POST');
   assert.equal(data.apiCode,'PROVIDER_DOWN');assert.equal(data.apiMessage,'Provedor indisponível');assert.equal(data.requestId,'req-abc');assert.equal(data.retryAfter,'60');assert.ok(data.durationMs>=0);
 });
-test('lookup hides reference and preserves HTTP status for retry decisions',async()=>{
-  const {error,data}=await capture(api(new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'private-order-ref'}}),{status:404})).get('private-order-ref'));
-  assert.equal(error.status,404);assert.equal(data.operation,'consultar_pix');assert.equal(data.endpoint,'/payments/{id_ou_referencia}');assert.ok(!error.message.includes('private-order-ref'));
+test('creation hides reference, preserves status and exposes no lookup API',async()=>{
+  const gateway=api(new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'private-order-ref'}}),{status:404}));
+  const {error,data}=await capture(gateway.create(order));
+  assert.equal(gateway.get,undefined);assert.equal(error.status,404);assert.equal(data.operation,'criar_pix');assert.equal(data.endpoint,'/payments');assert.ok(!error.message.includes('private-order-ref'));
 });
 test('echoed credentials, buyer information, controls and arbitrary detail fields are not emitted',async()=>{
   const message='zsk_TEST_SECRET zpk_TEST_CLIENT Nome Privado private-order-ref email: buyer@example.com CPF: 123.456.789-09\nAuthorization: Bearer hidden-token';
@@ -24,7 +25,7 @@ test('echoed credentials, buyer information, controls and arbitrary detail field
 });
 test('HTML, plain text and oversized error bodies are omitted',async()=>{
   for(const [text,format] of [['<html>private</html>','html_body_omitted'],['private','non_json_body_omitted'],['x'.repeat(9000),'too_large']]) {
-    const {data,error}=await capture(api(new Response(text,{status:503})).get('private-order-ref'));
+    const {data,error}=await capture(api(new Response(text,{status:503})).create(order));
     assert.equal(data.responseFormat,format);assert.ok(!error.message.includes('private</html>'));
   }
 });
@@ -35,12 +36,12 @@ test('timeouts and DNS errors omit raw transport details',async()=>{
   }
 });
 test('invalid successful JSON gives safe response diagnostic',async()=>{
-  const {data}=await capture(api(new Response('secret invalid json',{status:200})).get('private-order-ref'));
+  const {data}=await capture(api(new Response('secret invalid json',{status:200})).create(order));
   assert.equal(data.kind,'invalid_json');assert.equal(data.status,200);assert.ok(!JSON.stringify(data).includes('secret invalid'));
 });
 test('unreadable error body preserves original HTTP status',async()=>{
   const body=new ReadableStream({start(c){c.error(Error('sensitive-body-error'));}});
-  const {error,data}=await capture(api(new Response(body,{status:503})).get('private-order-ref'));
+  const {error,data}=await capture(api(new Response(body,{status:503})).create(order));
   assert.equal(error.status,503);assert.equal(data.responseFormat,'body_read_failed');assert.ok(!error.message.includes('sensitive-body-error'));
 });
 test('successful API result and request contract remain unchanged with no extra requests',async()=>{
