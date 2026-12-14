@@ -27,6 +27,34 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
   const row=(...buttons)=>new ActionRowBuilder().addComponents(...buttons);
   function payload(o) {
     const plan=getPlan(o.plan), cart=o.state==='cart';
+    if(!o.cancel_requested && ['pending','paid','delivered','review'].includes(o.state)) {
+      const waiting=o.state==='pending';
+      const color=waiting || o.state==='review' ? 0xf0b232 : 0x248046;
+      const number=String(o.id).padStart(3,'0');
+      const lines=[
+        emoji.text('product','**'+cfg.productName+' — '+plan.label+'**'),
+        emoji.text('key','Quantidade: '+o.quantity+(o.quantity===1?' key':' keys')),
+        ...(o.discount_cents ? [emoji.text('coupon','Desconto: −'+formatBRL(o.discount_cents)+(o.coupon?' ('+o.coupon+')':''))] : []),
+        emoji.text('wallet','**Total: '+formatBRL(o.price_cents)+'**'),
+      ];
+      const summary=new EmbedBuilder().setColor(color)
+        .setTitle(emoji.text(waiting?'pix':'success_green',(waiting?'Pagamento via Pix':'Pagamento confirmado')+' — #'+number))
+        .setDescription(lines.join('\n'));
+      const embeds=[summary],components=[];
+      if(waiting) {
+        if(o.copy_paste) {
+          const details=new EmbedBuilder().setColor(color)
+            .setDescription([emoji.text('pix','**Pix Copia e Cola**'),'\x60\x60\x60',o.copy_paste,'\x60\x60\x60',
+              emoji.text('pending','**Aguardando pagamento**'),
+              '*Após a confirmação, você receberá '+(o.quantity===1?'sua key':'suas keys')+' no privado.*'].join('\n'));
+          embeds.push(details);
+        } else summary.setFooter({text:'Aguardando o código da ZPay. Não faça outro pagamento.'});
+        components.push(row(button(o.id,'check','Atualizar status'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
+      } else {
+        summary.setFooter({text:o.state==='review'?'A equipe precisa conferir a entrega.':o.state==='delivered'?'Pagamento recebido. Confira a entrega no privado ou neste ticket.':'Preparando sua entrega…'});
+      }
+      return {embeds,components,files:[],attachments:[],allowedMentions:{parse:[]}};
+    }
     const color=['failed','expired','cancelled'].includes(o.state)?0xda373c:o.state==='payment_review'||o.cancel_requested?0xf0b232:o.state==='paid'||o.state==='delivered'?0x248046:0xffffff;
     const statusIcon=cart?'cart':o.state==='cancelled'?'cancel_red':o.state==='failed'||o.state==='expired'?'warning_yellow':o.state==='paid'||o.state==='delivered'?'success_green':o.state==='payment_review'||o.failure_count||o.cancel_requested?'warning_yellow':'pix';
     const embed=new EmbedBuilder().setColor(color)
@@ -75,18 +103,13 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       const current=store.get(id);
       if(!current) return false;
       const view=payload(current);
-      view.content='<@'+current.user_id+'>';
-      if(current.state==='pending' && !current.cancel_requested && current.status==='pending') {
-        if(!current.copy_paste) {
-          view.embeds[0].spliceFields(3,1,{name:'Pix em preparação',value:'Aguardando o código da ZPay. Não faça outro pagamento.'});
-        } else {
-          view.content=current.copy_paste;
+      view.content=null;
+      if(current.state==='pending' && !current.cancel_requested && current.status==='pending' && current.copy_paste) {
           const qr=await QRCode.toBuffer(current.copy_paste,{width:400,margin:4});
           const latest=store.get(id);
           if(!latest || latest.state!=='pending' || latest.cancel_requested || latest.status!=='pending') return false;
           view.files.push(new AttachmentBuilder(qr,{name:'pix.png'}));
           view.embeds[0].setImage('attachment://pix.png');
-        }
       }
       await message.edit(view);
       return true;
@@ -145,6 +168,7 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       store.saveKey(o.id,slot,issued,v.seal(issued.key));
     }
     store.complete(o.id,nowSec());
+    await refresh(o.id);
     await notify(store.get(o.id));
   }
   async function processOrder(id, initial=false) {
