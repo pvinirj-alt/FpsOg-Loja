@@ -46,8 +46,8 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
       embed.addFields({name:emoji.text('pix','Pix manual'),value:`Pague ${formatBRL(o.price_cents)} e envie o comprovante neste canal.\nFavorecido: ${cfg.pix.name || 'Consulte a equipe'}\nChave: ${cfg.pix.key}`});
       components.push(row(button(o.id,'approve','Aprovar pagamento (equipe)',ButtonStyle.Success),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
     } else if(o.state==='pending') {
-      embed.addFields({name:emoji.text(o.cancel_requested?'warning_yellow':'pix',o.cancel_requested?'Cancelamento solicitado':'Pix gerado'),value:o.cancel_requested?'Aguardando a confirmação ou expiração da cobrança. Não efetue outro pagamento.':'Use o botão abaixo para copiar o código ou ver o QR Code. A confirmação é automática.'});
-      components.push(o.cancel_requested?row(button(o.id,'check','Atualizar status')):row(button(o.id,'pix','Pix Copia e Cola',ButtonStyle.Success),button(o.id,'check','Atualizar status'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
+      embed.addFields({name:emoji.text(o.cancel_requested?'warning_yellow':'pix',o.cancel_requested?'Cancelamento solicitado':'Pix gerado'),value:o.cancel_requested?'Aguardando a confirmação ou expiração da cobrança. Não efetue outro pagamento.':'Escaneie o QR Code ou copie o código Pix acima. A confirmação é automática.'});
+      components.push(o.cancel_requested?row(button(o.id,'check','Atualizar status')):row(button(o.id,'check','Atualizar status'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
     } else if(o.state==='creating') {
       embed.addFields({name:emoji.text(o.cancel_requested||o.failure_count?'warning_yellow':'pending',o.cancel_requested?'Cancelamento solicitado':o.failure_count?'Instabilidade no pagamento':'Gerando cobrança'),value:o.cancel_requested?'Aguardando aviso da ZPay. Não faça outro pagamento.':o.failure_count?'A criação não foi confirmada. Aguardando aviso da ZPay ou conferência da equipe. Não pague novamente.':'Estamos gerando o Pix. A confirmação chegará automaticamente.'});
       components.push(o.cancel_requested?row(button(o.id,'check','Atualizar status')):row(button(o.id,'check','Atualizar status'),button(o.id,'cancel','Cancelar pedido',ButtonStyle.Danger)));
@@ -69,8 +69,31 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
   async function refresh(id) {
     const o=store.get(id);
     if(!o || !o.channel_id || o.channel_deleted || !o.message_id) return;
-    try { const c=await client.channels.fetch(o.channel_id), m=await c.messages.fetch(o.message_id); const latest=store.get(id); if(latest) await m.edit(payload(latest)); }
-    catch { /* O monitor continua mesmo se a mensagem do carrinho foi removida. */ }
+    try {
+      const channel=await client.channels.fetch(o.channel_id);
+      const message=await channel.messages.fetch(o.message_id);
+      const current=store.get(id);
+      if(!current) return false;
+      const view=payload(current);
+      view.content='<@'+current.user_id+'>';
+      if(current.state==='pending' && !current.cancel_requested && current.status==='pending') {
+        if(!current.copy_paste) {
+          view.embeds[0].spliceFields(3,1,{name:'Pix em preparação',value:'Aguardando o código da ZPay. Não faça outro pagamento.'});
+        } else {
+          view.content=current.copy_paste;
+          const qr=await QRCode.toBuffer(current.copy_paste,{width:400,margin:4});
+          const latest=store.get(id);
+          if(!latest || latest.state!=='pending' || latest.cancel_requested || latest.status!=='pending') return false;
+          view.files.push(new AttachmentBuilder(qr,{name:'pix.png'}));
+          view.embeds[0].setImage('attachment://pix.png');
+        }
+      }
+      await message.edit(view);
+      return true;
+    } catch {
+      console.warn('Não foi possível atualizar a mensagem do pedido #'+id);
+      return false;
+    }
   }
   async function deleteCancelledChannel(id) {
     const o=store.get(id);
@@ -194,12 +217,6 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
     try {
       o=store.get(id);
       if(!o || o.status!=='pending') return i.editReply({content:'Este pedido já foi finalizado.'});
-      if(action==='pix') {
-        if(!o.copy_paste || o.state!=='pending' || o.cancel_requested) throw Error('Não há Pix pendente neste pedido.');
-        const qr=await QRCode.toBuffer(o.copy_paste,{width:400,margin:2});
-        if(store.get(id)?.state!=='pending') return i.editReply({content:'Pedido encerrado. Não pague o Pix anterior.'});
-        return i.editReply({content:o.copy_paste,files:[new AttachmentBuilder(qr,{name:'pix.png'})]});
-      }
       if(action==='more') store.edit(id,{quantity:o.quantity+1},nowSec());
       else if(action==='quantity-submit') {
         const value=i.fields.getTextInputValue('value').trim();
@@ -225,10 +242,14 @@ function createShop({cfg,db,client,license,isStaff,deliverToBuyer,sendLog,vault:
         store.paid(id,nowSec()); await processOrder(id,true);
       }
       else if(action==='check') await processOrder(id);
-      await refresh(id);
+      const updated=await refresh(id);
       const state=store.get(id).state;
+      if(state==='pending' && ['checkout','pix','check'].includes(action)) {
+        if(!updated) return i.editReply({content:'Não consegui exibir o Pix no ticket. Use Atualizar status ou chame a equipe.'});
+        return i.deleteReply();
+      }
       const latest=store.get(id);
-      const message=state==='cancelled'?'Pedido cancelado. Não pague o Pix anterior; se já pagou, abra um ticket.':latest.cancel_requested && ['creating','pending','payment_review'].includes(state)?'Cancelamento solicitado. A cobrança precisa ser conferida antes do fechamento.':state==='payment_review'?'Pagamento em conferência. Não faça outro pagamento.':state==='pending'?'Pix pronto! Use “Pix Copia e Cola” no pedido.':state==='creating'?'Aguardando aviso da ZPay. Não faça outro pagamento.':state==='delivered'?'Compra confirmada! Confira suas keys.':state==='review'?'Pagamento recebido. A equipe precisa conferir a entrega.':'Pedido atualizado. Confira o resumo no canal.';
+      const message=state==='cancelled'?'Pedido cancelado. Não pague o Pix anterior; se já pagou, abra um ticket.':latest.cancel_requested && ['creating','pending','payment_review'].includes(state)?'Cancelamento solicitado. A cobrança precisa ser conferida antes do fechamento.':state==='payment_review'?'Pagamento em conferência. Não faça outro pagamento.':state==='pending'?'O Pix está no ticket.':state==='creating'?'Aguardando aviso da ZPay. Não faça outro pagamento.':state==='delivered'?'Compra confirmada! Confira suas keys.':state==='review'?'Pagamento recebido. A equipe precisa conferir a entrega.':'Pedido atualizado. Confira o resumo no canal.';
       return i.editReply({content:message,allowedMentions:{parse:[]}});
     } catch(e) { return i.editReply({content:e.message,allowedMentions:{parse:[]}}); }
   }
